@@ -10,9 +10,13 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 | W1.02 虚拟 Key | 只保存带 pepper 的 HMAC 摘要与显示前缀；到期、吊销、轮换；明文只在创建时返回 | 管理 API、并发幂等与跨实例吊销时效验证 |
 | W1.03 模型授权 | Key 与模型别名的显式授权，`/v1/models` 按 Key 过滤，未授权模型调用出站前拒绝 | 租户层授权、控制台、完整权限审计 |
 | W3.01 请求事实 | 出站前在数据库保存请求和尝试，完成后记录状态、原始 usage 或 pending | 异常恢复、持久缓冲、跨进程账务任务 |
+| W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；用量事件按版本幂等入账，高版本追加差额；供应方成本与账户金额分别保存 | 真实供应商价格生效规则、运行时自动投递用量事件、对账与冲正管理流程 |
+| W3.04 消费汇总 | 内部函数按账户、币种和 Key 汇总账本，待核对次数另列 | 授权管理 API、时间筛选、导出与前端 |
 | W2 Chat 路线 | D2 代码可在数据库模式鉴权并保存请求事实，保留 Chat 文本、SSE 和工具往返 | Responses、Messages、Chat → Messages 桥接及完整协议回归 |
 
-数据库模型见 [`gateway/store.py`](../gateway/store.py)，初始迁移见 [`migrations/versions/0001_identity_facts.py`](../migrations/versions/0001_identity_facts.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。当前自动化测试使用临时 SQLite 文件验证同一套 ORM 和迁移；尚未在 PostgreSQL 实例上联调。
+数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)和[`0002 账本`](../migrations/versions/0002_billing.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。当前自动化测试使用临时 SQLite 文件验证同一套 ORM 和迁移；尚未在 PostgreSQL 实例上联调。
+
+账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。当前推理入口只保存原始 usage；正式价格与渠道时间规则未确定前，不自动把真实调用金额计入用户账单。
 
 ## 本地数据库模式
 
@@ -38,4 +42,4 @@ OpenCode 在 `d2/` 目录运行，可沿用 [`d2/opencode.jsonc`](../d2/opencode
 
 ## 验证与下一段工作
 
-运行 `uv run python -m unittest discover -s tests -v`。测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录以及用量状态。下一段按 W1 补管理登录与权限，按 W3 实现价格版本、账本幂等和预算，再扩展 W2 的其余协议路线。
+运行 `uv run python -m unittest discover -s tests -v`。测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录以及用量状态。[D1 合成样本](../examples/contracts/d1.json)另外验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段按 W1 补管理登录与权限，按 W3 完成价格配置、账务投递与预算，再扩展 W2 的其余协议路线。

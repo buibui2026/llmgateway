@@ -15,8 +15,12 @@ depends_on = None
 
 
 def upgrade():
-    Base.metadata.create_all(bind=op.get_bind())
+    names = ("tenants", "accounts", "model_aliases", "virtual_keys", "key_grants",
+             "request_facts", "attempt_facts", "audit_events")
+    Base.metadata.create_all(bind=op.get_bind(), tables=[Base.metadata.tables[name] for name in names])
 
 
 def downgrade():
-    Base.metadata.drop_all(bind=op.get_bind())
+    names = ("tenants", "accounts", "model_aliases", "virtual_keys", "key_grants",
+             "request_facts", "attempt_facts", "audit_events")
+    Base.metadata.drop_all(bind=op.get_bind(), tables=[Base.metadata.tables[name] for name in names])

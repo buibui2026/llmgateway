@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict, Iterable, Optional
 
-from sqlalchemy import DateTime, ForeignKey, JSON, String, UniqueConstraint, create_engine, select
+from sqlalchemy import DateTime, ForeignKey, JSON, Integer, String, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -89,6 +89,49 @@ class AuditEvent(Base):
     id: Mapped[str] = mapped_column(String(48), primary_key=True)
     subject_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
     action: Mapped[str] = mapped_column(String(48), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PriceVersion(Base):
+    __tablename__ = "price_versions"
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    rates: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class UsageEvent(Base):
+    __tablename__ = "usage_events"
+    event_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_id: Mapped[str] = mapped_column(ForeignKey("request_facts.id"), nullable=False, index=True)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("attempt_facts.id"), nullable=False, unique=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    price_version: Mapped[str] = mapped_column(ForeignKey("price_versions.id"), nullable=False)
+    provider_price_version: Mapped[str] = mapped_column(ForeignKey("price_versions.id"), nullable=False)
+    usage_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    usage: Mapped[dict] = mapped_column(JSON, nullable=False)
+    billable_amount: Mapped[Optional[str]] = mapped_column(String(64))
+    provider_cost: Mapped[Optional[str]] = mapped_column(String(64))
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class LedgerEntry(Base):
+    __tablename__ = "ledger_entries"
+    __table_args__ = (UniqueConstraint("event_id", "revision", name="uq_ledger_event_revision"),)
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    event_id: Mapped[str] = mapped_column(ForeignKey("usage_events.event_id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    billable_delta: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider_cost_delta: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
