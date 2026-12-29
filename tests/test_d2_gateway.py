@@ -13,6 +13,7 @@ from gateway.app import app, events
 
 class FakeUpstream(BaseHTTPRequestHandler):
     bodies = []
+    omit_usage = False
 
     def log_message(self, *_args):
         pass
@@ -23,7 +24,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
         self.bodies.append(body)
         if body.get("stream"):
             data = (b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
-                    b'data: {"choices":[{"delta":{}}],"usage":{"total_tokens":15}}\n\n'
+                    b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
                     b'data: [DONE]\n\n')
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -42,6 +43,8 @@ class FakeUpstream(BaseHTTPRequestHandler):
         result = {"id": "mock", "object": "chat.completion", "model": body["model"],
                   "choices": [{"index": 0, "message": message, "finish_reason": reason}],
                   "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
+        if self.omit_usage:
+            result.pop("usage")
         data = json.dumps(result).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

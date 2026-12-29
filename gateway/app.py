@@ -19,7 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from gateway.store import Store
+from gateway.store import BillingConfigurationError, Store
 
 app = FastAPI(title="LLM Gateway D2 prototype")
 events = deque(maxlen=100)
@@ -35,6 +35,9 @@ def settings() -> Dict[str, str]:
         "upstream_extra_body": os.getenv("GATEWAY_UPSTREAM_EXTRA_BODY", "{}"),
         "database_url": os.getenv("GATEWAY_DATABASE_URL", ""),
         "key_pepper": os.getenv("GATEWAY_KEY_PEPPER", ""),
+        "billing_price_version": os.getenv("GATEWAY_BILLING_PRICE_VERSION", ""),
+        "provider_price_version": os.getenv("GATEWAY_PROVIDER_PRICE_VERSION", ""),
+        "billing_currency": os.getenv("GATEWAY_BILLING_CURRENCY", ""),
     }
 
 
@@ -134,7 +137,11 @@ async def chat(request: Request, authorization: str = Header(default="")):
     else:
         try:
             request_id, attempt_id = await run_in_threadpool(
-                store.start_attempt, identity, cfg["alias"], cfg["upstream_model"])
+                store.start_attempt, identity, cfg["alias"], cfg["upstream_model"],
+                cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
+                cfg["billing_currency"] or None)
+        except BillingConfigurationError:
+            raise HTTPException(status_code=503, detail="Billing configuration unavailable")
         except ValueError:
             raise HTTPException(status_code=401, detail="Key or model no longer available")
         except SQLAlchemyError:

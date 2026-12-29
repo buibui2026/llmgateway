@@ -23,6 +23,10 @@ class Base(DeclarativeBase):
     pass
 
 
+class BillingConfigurationError(ValueError):
+    pass
+
+
 class Tenant(Base):
     __tablename__ = "tenants"
     id: Mapped[str] = mapped_column(String(48), primary_key=True)
@@ -69,6 +73,9 @@ class RequestFact(Base):
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
     key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
     model_alias: Mapped[str] = mapped_column(String(100), nullable=False)
+    price_version: Mapped[Optional[str]] = mapped_column(String(100))
+    provider_price_version: Mapped[Optional[str]] = mapped_column(String(100))
+    currency: Mapped[Optional[str]] = mapped_column(String(3))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="started")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -250,8 +257,14 @@ class Store:
             session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.rotated"))
             return self._insert_key(session, key.account_id, key.name, aliases, key.expires_at)
 
-    def start_attempt(self, identity: Dict[str, str], alias: str, upstream_model: str):
+    def start_attempt(self, identity: Dict[str, str], alias: str, upstream_model: str,
+                      price_version: Optional[str] = None,
+                      provider_price_version: Optional[str] = None,
+                      currency: Optional[str] = None):
         request_id, attempt_id = new_id("req"), new_id("att")
+        billing_fields = (price_version, provider_price_version, currency)
+        if any(billing_fields) and not all(billing_fields):
+            raise BillingConfigurationError("Complete billing configuration required")
         with Session(self.engine) as session, session.begin():
             row = session.execute(select(VirtualKey, Account, Tenant).join(
                 Account, VirtualKey.account_id == Account.id).join(
@@ -271,9 +284,16 @@ class Store:
                     or (expiry is not None and expiry <= utcnow()) or not granted
                     or account.id != identity["account_id"] or tenant.id != identity["tenant_id"]):
                 raise ValueError("Key or model no longer available")
+            if price_version:
+                customer_price = session.get(PriceVersion, price_version)
+                provider_price = session.get(PriceVersion, provider_price_version)
+                if (customer_price is None or provider_price is None or
+                        customer_price.currency != currency or provider_price.currency != currency):
+                    raise BillingConfigurationError("Billing price configuration unavailable")
             session.add(RequestFact(id=request_id, tenant_id=identity["tenant_id"],
                                     account_id=identity["account_id"], key_id=identity["key_id"],
-                                    model_alias=alias))
+                                    model_alias=alias, price_version=price_version,
+                                    provider_price_version=provider_price_version, currency=currency))
             session.add(AttemptFact(id=attempt_id, request_id=request_id,
                                     upstream_model=upstream_model))
         return request_id, attempt_id
@@ -289,6 +309,32 @@ class Store:
             attempt.status = status
             attempt.usage = usage
             attempt.usage_status = "confirmed" if usage is not None else "pending"
+            if request.price_version:
+                from gateway.billing import _apply_in_session, _fingerprint, normalize_chat_usage, price_usage
+                normalized = normalize_chat_usage(usage)
+                if normalized is not None:
+                    try:
+                        customer_price = session.get(PriceVersion, request.price_version)
+                        provider_price = session.get(PriceVersion, request.provider_price_version)
+                        price_usage(normalized, customer_price.rates)
+                        price_usage(normalized, provider_price.rates)
+                    except (AttributeError, ValueError):
+                        normalized = None
+                attempt.usage_status = "confirmed" if normalized is not None else "pending"
+                event = {
+                    "event_id": f"usage_{attempt_id}", "revision": 1,
+                    "request_id": request_id, "attempt_id": attempt_id,
+                    "tenant_id": request.tenant_id, "account_id": request.account_id,
+                    "key_id": request.key_id, "model_alias": request.model_alias,
+                    "upstream_model": attempt.upstream_model, "currency": request.currency,
+                    "price_version": request.price_version,
+                    "provider_price_version": request.provider_price_version,
+                    "usage_status": "confirmed" if normalized is not None else "pending",
+                    "usage": normalized if normalized is not None else {
+                        "input_uncached": None, "input_cache_read": None,
+                        "input_cache_write": None, "output": None},
+                }
+                _apply_in_session(session, event, _fingerprint(event))
 
     def list_requests(self, tenant_id: str, account_id: Optional[str] = None):
         with Session(self.engine) as session:

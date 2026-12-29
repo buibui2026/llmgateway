@@ -11,11 +11,20 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from gateway.billing import apply_usage_event, billing_summary, create_price_version
+from gateway.billing import apply_usage_event, billing_summary, create_price_version, normalize_chat_usage
 from gateway.store import LedgerEntry, Store
 
 
 class BillingTests(unittest.TestCase):
+    def test_chat_usage_cache_categories_are_exclusive(self):
+        raw = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+               "prompt_cache_hit_tokens": 4, "prompt_cache_miss_tokens": 6}
+        self.assertEqual(normalize_chat_usage(raw), {
+            "input_uncached": 6, "input_cache_read": 4,
+            "input_cache_write": 0, "output": 5})
+        self.assertIsNone(normalize_chat_usage({**raw, "prompt_cache_miss_tokens": 10}))
+        self.assertIsNone(normalize_chat_usage({**raw, "prompt_tokens_details": {"cached_tokens": 3}}))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(f"sqlite:///{Path(self.tmp.name) / 'ledger.db'}", "p" * 32)
