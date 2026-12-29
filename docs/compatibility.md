@@ -6,18 +6,18 @@
 
 | 路线 | 入口 | 上游协议 | 文本 | SSE | 函数工具 | 真实渠道与证据 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Chat → Chat | `/v1/chat/completions` | OpenAI Chat | 未执行 | 未执行 | 未执行 | DeepSeek 为候选验证渠道，模型与权限待核实 |
-| Responses → Responses | `/v1/responses` | OpenAI Responses | 未执行 | 未执行 | 未执行 | 原生验证渠道与模型待确定，不能由其他路线推断 |
+| Chat → Chat | `/v1/chat/completions` | OpenAI Chat | D2 本地通过 | D2 本地通过 | D2 OpenCode 本地通过 | DeepSeek `deepseek-flash`；[D2 记录](d2-local.md)；首版验收待执行 |
+| Responses → Responses | `/v1/responses` | OpenAI Responses | 未执行 | 未执行 | 未执行 | DeepSeek 官方列出该接口，网关尚未实现与实测 |
 | Messages → Messages | `/v1/messages` | Anthropic Messages | 未执行 | 未执行 | 未执行 | DeepSeek 兼容渠道待真实调用 |
 | Chat → Messages | `/v1/chat/completions` | Anthropic Messages | 未执行 | 未执行 | 未执行 | 桥接需独立验证工具 ID、参数、结果和流事件映射 |
 
-`GET /v1/models` 也待实现与验证：仅列出已授权、可用的别名，不泄露真实凭证。
+`GET /v1/models` 已在 D2 本地原型验证单别名输出；按租户和 Key 过滤的正式实现仍待 W1/W2 完成。
 
 ## 应用矩阵
 
 | 应用 | 导入记录 | 阶段 | 入口/路由/模型别名 | 文本、SSE、工具状态 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| OpenCode | 版本、可运行路径待登记；历史 shell 未发现 CLI | D2 初验，W6 交付复验 | 待实际配置确定 | 均未执行 | 无真实请求记录 |
+| OpenCode | 本机 CLI v2.7.0 | D2 初验已跑通，W6 交付复验待执行 | OpenAI Chat → Chat；`gateway/coding-main` → `deepseek-flash` | SSE 与文件工具闭环本地通过；非流式文本另经同一网关验证 | 3 个 OpenCode 请求的用量及工具 ID 关联保存在本地 `d2/evidence.json`；见[D2 记录](d2-local.md) |
 | ZCode | 历史记录为 4.2.1，`/Applications/ZCode.app`；当前环境待复核 | W6 交付验收 | 自定义网关配置能力待验证 | 均未执行 | 无真实请求记录 |
 
 其他首发应用确定后新增行；同一应用承诺多个组合时，每个组合单独一行，不以其中一个成功代替全部通过。

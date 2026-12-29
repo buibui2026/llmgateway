@@ -16,6 +16,8 @@ credentials*.json
 id_rsa
 id_ed25519
 .netrc
+d2/fixture.txt
+d2/evidence.json
 
 # Python artifacts
 __pycache__/

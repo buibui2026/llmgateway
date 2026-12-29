@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "gateway/coding-main",
+  "providers": {
+    "gateway": {
+      "name": "Local LLM Gateway D2",
+      "env": ["GATEWAY_VIRTUAL_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8765/v1"
+      },
+      "models": {
+        "coding-main": {
+          "name": "Gateway coding-main"
+        }
+      }
+    }
+  }
+}
