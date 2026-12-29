@@ -1,0 +1,766 @@
+{
+  "contract_version": "d1-0.2-review",
+  "status": "draft_pending_external_configuration",
+  "examples_are_synthetic": true,
+  "protocol_fixtures": {
+    "chat": {
+      "request": {
+        "model": "coding-main",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read fixture.txt with read_fixture and report its value."
+          }
+        ],
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "read_fixture",
+              "description": "Read the allowed local fixture file.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "enum": [
+                      "fixture.txt"
+                    ]
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        ],
+        "stream": false,
+        "max_completion_tokens": 512
+      },
+      "tool_response": {
+        "id": "chatcmpl_demo",
+        "object": "chat.completion",
+        "created": 1798502400,
+        "model": "coding-main",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_demo",
+                  "type": "function",
+                  "function": {
+                    "name": "read_fixture",
+                    "arguments": "{\"path\": \"fixture.txt\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 1000,
+          "completion_tokens": 100,
+          "total_tokens": 1100
+        }
+      },
+      "next_request": {
+        "model": "coding-main",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read fixture.txt with read_fixture and report its value."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_demo",
+                "type": "function",
+                "function": {
+                  "name": "read_fixture",
+                  "arguments": "{\"path\": \"fixture.txt\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_demo",
+            "content": "nonce-D2-example"
+          }
+        ],
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "read_fixture",
+              "description": "Read the allowed local fixture file.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "enum": [
+                      "fixture.txt"
+                    ]
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        ],
+        "stream": false,
+        "max_completion_tokens": 512
+      }
+    },
+    "responses": {
+      "request": {
+        "model": "coding-responses",
+        "input": [
+          {
+            "role": "user",
+            "content": "Read fixture.txt with read_fixture and report its value."
+          }
+        ],
+        "tools": [
+          {
+            "type": "function",
+            "name": "read_fixture",
+            "description": "Read the allowed local fixture file.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "enum": [
+                    "fixture.txt"
+                  ]
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "strict": true
+          }
+        ],
+        "stream": false,
+        "store": false,
+        "max_output_tokens": 512
+      },
+      "tool_response": {
+        "id": "resp_demo",
+        "object": "response",
+        "created_at": 1798502400,
+        "status": "completed",
+        "model": "coding-responses",
+        "output": [
+          {
+            "id": "fc_demo",
+            "type": "function_call",
+            "call_id": "call_demo",
+            "name": "read_fixture",
+            "arguments": "{\"path\": \"fixture.txt\"}",
+            "status": "completed"
+          }
+        ],
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 100,
+          "total_tokens": 1100
+        }
+      },
+      "next_request": {
+        "model": "coding-responses",
+        "input": [
+          {
+            "role": "user",
+            "content": "Read fixture.txt with read_fixture and report its value."
+          },
+          {
+            "id": "fc_demo",
+            "type": "function_call",
+            "call_id": "call_demo",
+            "name": "read_fixture",
+            "arguments": "{\"path\": \"fixture.txt\"}",
+            "status": "completed"
+          },
+          {
+            "type": "function_call_output",
+            "call_id": "call_demo",
+            "output": "nonce-D2-example"
+          }
+        ],
+        "tools": [
+          {
+            "type": "function",
+            "name": "read_fixture",
+            "description": "Read the allowed local fixture file.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "enum": [
+                    "fixture.txt"
+                  ]
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "strict": true
+          }
+        ],
+        "stream": false,
+        "store": false,
+        "max_output_tokens": 512
+      }
+    },
+    "messages": {
+      "request": {
+        "model": "coding-messages",
+        "max_tokens": 512,
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read fixture.txt with read_fixture and report its value."
+          }
+        ],
+        "tools": [
+          {
+            "name": "read_fixture",
+            "description": "Read the allowed local fixture file.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "enum": [
+                    "fixture.txt"
+                  ]
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "stream": false
+      },
+      "tool_response": {
+        "id": "msg_demo",
+        "type": "message",
+        "role": "assistant",
+        "model": "coding-messages",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_demo",
+            "name": "read_fixture",
+            "input": {
+              "path": "fixture.txt"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 100
+        }
+      },
+      "next_request": {
+        "model": "coding-messages",
+        "max_tokens": 512,
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read fixture.txt with read_fixture and report its value."
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_demo",
+                "name": "read_fixture",
+                "input": {
+                  "path": "fixture.txt"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_demo",
+                "content": "nonce-D2-example"
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "read_fixture",
+            "description": "Read the allowed local fixture file.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "enum": [
+                    "fixture.txt"
+                  ]
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "stream": false
+      }
+    }
+  },
+  "usage_event_schema": {
+    "type": "object",
+    "required": [
+      "event_id",
+      "revision",
+      "request_id",
+      "attempt_id",
+      "tenant_id",
+      "account_id",
+      "key_id",
+      "route_id",
+      "model_alias",
+      "upstream_model",
+      "config_revision",
+      "price_version",
+      "occurred_at",
+      "attempt_status",
+      "usage_status",
+      "usage",
+      "currency",
+      "provider_cost",
+      "billable_amount",
+      "provider_price_version",
+      "pricing_tier"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "event_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "revision": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "request_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "attempt_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "tenant_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "account_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "key_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "route_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "model_alias": {
+        "type": "string",
+        "minLength": 1
+      },
+      "upstream_model": {
+        "type": "string",
+        "minLength": 1
+      },
+      "config_revision": {
+        "type": "string",
+        "minLength": 1
+      },
+      "price_version": {
+        "type": "string",
+        "minLength": 1
+      },
+      "occurred_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "attempt_status": {
+        "enum": [
+          "completed",
+          "failed",
+          "cancelled",
+          "incomplete"
+        ]
+      },
+      "usage_status": {
+        "enum": [
+          "confirmed",
+          "pending"
+        ]
+      },
+      "usage": {
+        "type": "object",
+        "required": [
+          "input_uncached",
+          "input_cache_read",
+          "input_cache_write",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input_uncached": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "input_cache_read": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "input_cache_write": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "output": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "currency": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+      },
+      "provider_cost": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^[0-9]+\\.[0-9]{12}$"
+      },
+      "billable_amount": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^[0-9]+\\.[0-9]{12}$"
+      },
+      "provider_price_version": {
+        "type": "string",
+        "minLength": 1
+      },
+      "pricing_tier": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "usage_status": {
+              "const": "confirmed"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "usage": {
+              "properties": {
+                "input_uncached": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "input_cache_read": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "input_cache_write": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "output": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "provider_cost": {
+              "type": "string"
+            },
+            "billable_amount": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "usage_events": [
+    {
+      "event_id": "evt_1",
+      "revision": 1,
+      "request_id": "req_1",
+      "attempt_id": "att_1_1",
+      "tenant_id": "tenant_demo",
+      "account_id": "account_demo",
+      "key_id": "key_dev",
+      "route_id": "route_demo",
+      "model_alias": "coding-main",
+      "upstream_model": "FIXTURE_MODEL",
+      "config_revision": "cfg_demo",
+      "price_version": "cny_demo_v1",
+      "occurred_at": "2026-12-29T12:00:00+08:00",
+      "attempt_status": "completed",
+      "usage_status": "confirmed",
+      "usage": {
+        "input_uncached": 1000,
+        "input_cache_read": 0,
+        "input_cache_write": 0,
+        "output": 100
+      },
+      "currency": "CNY",
+      "provider_cost": "0.002800000000",
+      "billable_amount": "0.002800000000",
+      "provider_price_version": "fixture_provider_cny_v1",
+      "pricing_tier": "fixture_flat"
+    },
+    {
+      "event_id": "evt_2",
+      "revision": 1,
+      "request_id": "req_2",
+      "attempt_id": "att_2_1",
+      "tenant_id": "tenant_demo",
+      "account_id": "account_demo",
+      "key_id": "key_dev",
+      "route_id": "route_demo",
+      "model_alias": "coding-main",
+      "upstream_model": "FIXTURE_MODEL",
+      "config_revision": "cfg_demo",
+      "price_version": "cny_demo_v1",
+      "occurred_at": "2026-12-29T12:00:00+08:00",
+      "attempt_status": "completed",
+      "usage_status": "confirmed",
+      "usage": {
+        "input_uncached": 1500,
+        "input_cache_read": 0,
+        "input_cache_write": 0,
+        "output": 200
+      },
+      "currency": "CNY",
+      "provider_cost": "0.004600000000",
+      "billable_amount": "0.004600000000",
+      "provider_price_version": "fixture_provider_cny_v1",
+      "pricing_tier": "fixture_flat"
+    },
+    {
+      "event_id": "evt_3",
+      "revision": 1,
+      "request_id": "req_3",
+      "attempt_id": "att_3_1",
+      "tenant_id": "tenant_demo",
+      "account_id": "account_demo",
+      "key_id": "key_ci",
+      "route_id": "route_demo",
+      "model_alias": "coding-main",
+      "upstream_model": "FIXTURE_MODEL",
+      "config_revision": "cfg_demo",
+      "price_version": "cny_demo_v1",
+      "occurred_at": "2026-12-29T12:00:00+08:00",
+      "attempt_status": "completed",
+      "usage_status": "confirmed",
+      "usage": {
+        "input_uncached": 500,
+        "input_cache_read": 0,
+        "input_cache_write": 0,
+        "output": 100
+      },
+      "currency": "CNY",
+      "provider_cost": "0.001800000000",
+      "billable_amount": "0.001800000000",
+      "provider_price_version": "fixture_provider_cny_v1",
+      "pricing_tier": "fixture_flat"
+    },
+    {
+      "event_id": "evt_4",
+      "revision": 1,
+      "request_id": "req_4",
+      "attempt_id": "att_4_1",
+      "tenant_id": "tenant_demo",
+      "account_id": "account_demo",
+      "key_id": "key_dev",
+      "route_id": "route_demo",
+      "model_alias": "coding-main",
+      "upstream_model": "FIXTURE_MODEL",
+      "config_revision": "cfg_demo",
+      "price_version": "cny_demo_v1",
+      "occurred_at": "2026-12-29T12:00:00+08:00",
+      "attempt_status": "incomplete",
+      "usage_status": "pending",
+      "usage": {
+        "input_uncached": null,
+        "input_cache_read": null,
+        "input_cache_write": null,
+        "output": null
+      },
+      "currency": "CNY",
+      "provider_cost": null,
+      "billable_amount": null,
+      "provider_price_version": "fixture_provider_cny_v1",
+      "pricing_tier": "fixture_flat"
+    }
+  ],
+  "expected_billing": {
+    "currency": "CNY",
+    "key_dev": "0.007400000000",
+    "key_ci": "0.001800000000",
+    "account_total_confirmed": "0.009200000000",
+    "pending_attempt_count": 1
+  },
+  "example_prices": {
+    "id": "cny_demo_v1",
+    "currency": "CNY",
+    "per_million": {
+      "input_uncached": "2.000000000000",
+      "output": "8.000000000000"
+    }
+  },
+  "implementation": {
+    "language": "Python",
+    "framework": "FastAPI",
+    "upstream_client": "httpx",
+    "persistence": "PostgreSQL",
+    "shared_state": "Redis",
+    "selected_by_user": [
+      "language",
+      "framework",
+      "OpenAI_and_Anthropic_protocol_support"
+    ],
+    "purpose": "provider_neutral_gateway",
+    "protocol_adapters": [
+      "openai_chat",
+      "openai_responses",
+      "anthropic_messages"
+    ],
+    "validation_provider": "DeepSeek"
+  },
+  "applications": [
+    {
+      "name": "OpenCode",
+      "version": null,
+      "stage": "D2_initial",
+      "verification": "not_run"
+    },
+    {
+      "name": "ZCode",
+      "website": "https://zcode.z.ai/cn",
+      "path": "/Applications/ZCode.app",
+      "version": "4.2.1",
+      "stage": "pre_delivery",
+      "gateway_configuration": "pending_validation",
+      "verification": "not_run"
+    }
+  ],
+  "prototype_routes": [
+    {
+      "model_alias": "coding-main",
+      "provider": "DeepSeek",
+      "base_url": "https://api.deepseek.com",
+      "path": "/chat/completions",
+      "upstream_model": "deepseek-flash",
+      "model_status": "proposed_pending_account_test",
+      "credential_ref": "DEEPSEEK_API_KEY",
+      "parameters": {
+        "thinking": {
+          "type": "disabled"
+        }
+      },
+      "verification_status": "not_run",
+      "purpose": "validation_only",
+      "protocol": "openai_chat"
+    },
+    {
+      "model_alias": "coding-messages",
+      "provider": "DeepSeek",
+      "base_url": "https://api.deepseek.com/anthropic",
+      "path": "/v1/messages",
+      "upstream_model": "deepseek-flash",
+      "model_status": "proposed_pending_account_test",
+      "credential_ref": "DEEPSEEK_API_KEY",
+      "parameters": {
+        "thinking": {
+          "type": "disabled"
+        }
+      },
+      "verification_status": "not_run",
+      "purpose": "validation_only",
+      "protocol": "anthropic_messages"
+    }
+  ],
+  "validation_requirements": {
+    "generic_contracts": [
+      "openai_chat",
+      "openai_responses",
+      "anthropic_messages"
+    ],
+    "deepseek_live": [
+      "openai_chat",
+      "anthropic_messages"
+    ],
+    "cross_protocol": [
+      "openai_chat_to_anthropic_messages"
+    ],
+    "live_status": "not_run",
+    "provider_switch": "run synthetic replacement channel against same contract"
+  }
+}

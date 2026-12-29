@@ -1,0 +1,109 @@
+{
+  "source_directory": "plane-1-backlog-todo-2-3",
+  "archive_directory": "archive/plane-1-backlog-todo-2-3",
+  "excluded_metadata": [
+    ".DS_Store"
+  ],
+  "files": [
+    {
+      "path": "outputs/D1-范围与契约/D1-范围与契约.html",
+      "bytes": 27891,
+      "sha256": "ee679d923fe1a87658766085bc75b65e59767a94fa5e34e8e6719d27266f393a"
+    },
+    {
+      "path": "outputs/D1-范围与契约/D1-范围与契约.md",
+      "bytes": 23049,
+      "sha256": "021c63852ed73ba41995b441b158045a1e8a4a6f7d9e5f206c33c16a5a6c4212"
+    },
+    {
+      "path": "outputs/D1-范围与契约/契约样本.json",
+      "bytes": 19608,
+      "sha256": "f94853176f6a706eb47892e756a99f8d96c7500622280b042516bc92ff41131f"
+    },
+    {
+      "path": "outputs/LLM-Gateway-服务方案-v0.3.html",
+      "bytes": 67068,
+      "sha256": "f9e44448fb5f80141d078bbbdabdb8ad4abd3757c21b6c5961480e64e42cca87"
+    },
+    {
+      "path": "outputs/LLM-Gateway-服务方案-v0.3.md",
+      "bytes": 39567,
+      "sha256": "9bf462066cc3e457c18e6384f6ccaf9df4becadb255389556981862a044bc270"
+    },
+    {
+      "path": "outputs/LLM-Gateway-服务方案-v0.4.html",
+      "bytes": 74094,
+      "sha256": "e7ffa82cae43b2ba92c4c32f30cc3de38e488b7859a22f8982a056fe77a3de2e"
+    },
+    {
+      "path": "outputs/LLM-Gateway-服务方案-v0.4.md",
+      "bytes": 45774,
+      "sha256": "e76dbe89f12e928b94f5d1b69db964d655c239de4e5f71a621e406bbc4fc36a8"
+    },
+    {
+      "path": "outputs/gateway-v03-assets/architecture.svg",
+      "bytes": 8178,
+      "sha256": "2af12f1f9cfbf7e099142d22f58b99d8da06078088ecb32ddd11a6b687735c3f"
+    },
+    {
+      "path": "outputs/gateway-v03-assets/data-flow.svg",
+      "bytes": 5534,
+      "sha256": "2137f26f3115f56e3391cf595d297b747049de44791ade381d57b2c0af0ff5d0"
+    },
+    {
+      "path": "outputs/gateway-v03-assets/dependencies.svg",
+      "bytes": 5932,
+      "sha256": "b2cef80e9d33cd292377363f722505439b460947dda892cd841bbf2b602ce12f"
+    },
+    {
+      "path": "outputs/gateway-v03-assets/schedule.svg",
+      "bytes": 4583,
+      "sha256": "158078fd8fad2fc2d007ca392b968b5d32f6449bb3a4fa15c4fa54a8ffec5b53"
+    },
+    {
+      "path": "work/correct_d1_scope.py",
+      "bytes": 4900,
+      "sha256": "68172e614971dde5c163af1461f3c8ac558dadbb08f9c50ded49dd63f476defa"
+    },
+    {
+      "path": "work/d1.py",
+      "bytes": 5644,
+      "sha256": "3ed88d1fdfea4c3f9f2fc7dcc0347c7aeb0bd57e28069dd8b3b4e0f169ee3c3b"
+    },
+    {
+      "path": "work/extensions.md",
+      "bytes": 6001,
+      "sha256": "d63729323bdfffa56310504a5b0ef99018a9abab668086e1601ce294efd1969c"
+    },
+    {
+      "path": "work/finalize_d1.py",
+      "bytes": 8636,
+      "sha256": "9f43553265554f34406522fc508921439d3a252bcfcf29057cc88fdb74bf8a97"
+    },
+    {
+      "path": "work/integrate.py",
+      "bytes": 14247,
+      "sha256": "a8653a42bbf5e59539947c06b199a19669ca8ab58a157f4c33377a35886f7669"
+    },
+    {
+      "path": "work/revise.py",
+      "bytes": 12539,
+      "sha256": "e7d43bb6fa4e08b76426af2141c951a1f1aee3eb81a02c0437d5e45c231f10b9"
+    },
+    {
+      "path": "work/source-text.txt",
+      "bytes": 54663,
+      "sha256": "c7fb4d649e531057df16efde7df2126581bb5666ea9d040d55a76b4377c444a8"
+    },
+    {
+      "path": "work/v03.py",
+      "bytes": 19514,
+      "sha256": "7d19606528133b79893cf7c69223a938ec2f805b90e9780679778b430961c297"
+    },
+    {
+      "path": "work/v04.py",
+      "bytes": 1954,
+      "sha256": "db68f8d9e53f19bdfe6bf41ea817694804511f296d1f65a94050ccf5d5eabfa2"
+    }
+  ]
+}
