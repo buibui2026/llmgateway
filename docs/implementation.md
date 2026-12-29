@@ -48,6 +48,14 @@ OpenCode 在 `d2/` 目录运行，可沿用 [`d2/opencode.jsonc`](../d2/opencode
 uv run python scripts/show_billing.py --tenant-id ten_... --account-id acc_... --currency CNY
 ```
 
+真实渠道的最小冒烟检查使用一次 DeepSeek Chat 调用和一次性 SQLite 数据库。脚本仅从本地文件加载凭证、从标准输入加载提示词，结束时删除数据库；价格是合成测试价，结果不代表供应商账单。运行时将 `/path/to/local/...` 换成本机路径：
+
+```sh
+uv run python scripts/smoke_real_chat_billing.py --credential-file /path/to/local/deepseek.env < /path/to/local/prompt.txt
+```
+
+2026-12-29 UTC 在本机执行了同等隔离流程：HTTP 200、尝试 completed、usage confirmed、用量事件已保存、账本已确认。调用正文与凭证均未写入仓库；该记录只验证当前 Chat 路线的真实 usage 入账，不代表 PostgreSQL、价格正确性或服务器部署验收。
+
 ## 验证与下一段工作
 
 运行 `uv run python -m unittest discover -s tests -v`。测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录，以及非流式、流式 Chat 的自动入账、重放、待核对和本机账单查询。[D1 合成样本](../examples/contracts/d1.json)另外验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段先补管理登录与授权账单查询，让“签发 Key → 推理 → 查账”有对外闭环；再完成真实价格发布、异常恢复和预算，扩展 W2 其余协议路线。
