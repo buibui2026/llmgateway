@@ -88,7 +88,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(denied.status_code, 401)
         wrong = await self.client.post("/v1/chat/completions", headers=self.headers,
                                        json={**body, "model": "unknown"})
-        self.assertEqual(wrong.status_code, 400)
+        self.assertEqual(wrong.status_code, 404)
         self.assertFalse(FakeUpstream.bodies)
         models = await self.client.get("/v1/models", headers=self.headers)
         self.assertEqual(models.json()["data"][0]["id"], "coding-main")

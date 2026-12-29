@@ -1,0 +1,258 @@
+"""Durable identity and request facts for the first service implementation slice."""
+
+import hashlib
+import hmac
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Dict, Iterable, Optional
+
+from sqlalchemy import DateTime, ForeignKey, JSON, String, UniqueConstraint, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def new_id(prefix):
+    return f"{prefix}_{uuid.uuid4().hex}"
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Tenant(Base):
+    __tablename__ = "tenants"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
+class ModelAlias(Base):
+    __tablename__ = "model_aliases"
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
+class VirtualKey(Base):
+    __tablename__ = "virtual_keys"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    prefix: Mapped[str] = mapped_column(String(20), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class KeyGrant(Base):
+    __tablename__ = "key_grants"
+    key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), primary_key=True)
+    alias_id: Mapped[str] = mapped_column(ForeignKey("model_aliases.id"), primary_key=True)
+
+
+class RequestFact(Base):
+    __tablename__ = "request_facts"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
+    model_alias: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="started")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AttemptFact(Base):
+    __tablename__ = "attempt_facts"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("request_facts.id"), nullable=False, index=True)
+    upstream_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="started")
+    usage_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    usage: Mapped[Optional[dict]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    subject_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Store:
+    def __init__(self, database_url: str, key_pepper: str):
+        if not key_pepper or len(key_pepper) < 32:
+            raise ValueError("GATEWAY_KEY_PEPPER must contain at least 32 characters")
+        self.engine = create_engine(database_url, pool_pre_ping=True)
+        self.pepper = key_pepper.encode()
+
+    def create_schema_for_tests(self):
+        Base.metadata.create_all(self.engine)
+
+    def _digest(self, plaintext: str) -> str:
+        return hmac.new(self.pepper, plaintext.encode(), hashlib.sha256).hexdigest()
+
+    def create_tenant(self, name: str) -> str:
+        tenant_id = new_id("ten")
+        with Session(self.engine) as session, session.begin():
+            session.add(Tenant(id=tenant_id, name=name))
+            session.add(AuditEvent(id=new_id("aud"), subject_id=tenant_id, action="tenant.created"))
+        return tenant_id
+
+    def create_account(self, tenant_id: str, name: str) -> str:
+        account_id = new_id("acc")
+        with Session(self.engine) as session, session.begin():
+            tenant = session.get(Tenant, tenant_id)
+            if tenant is None or tenant.status != "active":
+                raise ValueError("Active tenant required")
+            session.add(Account(id=account_id, tenant_id=tenant_id, name=name))
+            session.add(AuditEvent(id=new_id("aud"), subject_id=account_id, action="account.created"))
+        return account_id
+
+    def create_alias(self, alias: str) -> None:
+        with Session(self.engine) as session, session.begin():
+            session.add(ModelAlias(id=alias))
+
+    def _insert_key(self, session: Session, account_id: str, name: str,
+                    aliases: Iterable[str], expires_at: Optional[datetime]):
+        plaintext = "gw_" + secrets.token_urlsafe(32)
+        key_id = new_id("key")
+        session.add(VirtualKey(id=key_id, account_id=account_id, name=name,
+                               prefix=plaintext[:12], digest=self._digest(plaintext),
+                               expires_at=expires_at))
+        for alias in aliases:
+            session.add(KeyGrant(key_id=key_id, alias_id=alias))
+        session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.created"))
+        return {"id": key_id, "prefix": plaintext[:12], "key": plaintext}
+
+    def create_key(self, account_id: str, name: str, aliases: Iterable[str],
+                   expires_at: Optional[datetime] = None) -> Dict[str, str]:
+        aliases = set(aliases)
+        if not aliases:
+            raise ValueError("At least one model alias required")
+        with Session(self.engine) as session, session.begin():
+            account = session.get(Account, account_id)
+            if account is None or account.status != "active":
+                raise ValueError("Active account required")
+            tenant = session.get(Tenant, account.tenant_id)
+            if tenant.status != "active":
+                raise ValueError("Active tenant required")
+            available = set(session.scalars(select(ModelAlias.id).where(
+                ModelAlias.id.in_(aliases), ModelAlias.status == "active")))
+            if available != aliases:
+                raise ValueError("Unknown or disabled model alias")
+            return self._insert_key(session, account_id, name, aliases, expires_at)
+
+    def resolve_key(self, plaintext: str, alias: Optional[str] = None) -> Optional[Dict[str, str]]:
+        if not plaintext.startswith("gw_"):
+            return None
+        with Session(self.engine) as session:
+            row = session.execute(select(VirtualKey, Account, Tenant).join(
+                Account, VirtualKey.account_id == Account.id).join(
+                Tenant, Account.tenant_id == Tenant.id).where(
+                VirtualKey.digest == self._digest(plaintext))).first()
+            if row is None:
+                return None
+            key, account, tenant = row
+            expiry = key.expires_at
+            if expiry is not None and expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (key.status != "active" or account.status != "active" or tenant.status != "active"
+                    or (expiry is not None and expiry <= utcnow())):
+                return None
+            if alias is not None and not session.scalar(select(KeyGrant.key_id).join(
+                    ModelAlias, KeyGrant.alias_id == ModelAlias.id).where(
+                    KeyGrant.key_id == key.id, KeyGrant.alias_id == alias,
+                    ModelAlias.status == "active")):
+                return None
+            return {"tenant_id": tenant.id, "account_id": account.id, "key_id": key.id}
+
+    def allowed_models(self, plaintext: str):
+        identity = self.resolve_key(plaintext)
+        if identity is None:
+            return None
+        with Session(self.engine) as session:
+            return list(session.scalars(select(ModelAlias.id).join(
+                KeyGrant, KeyGrant.alias_id == ModelAlias.id).where(
+                KeyGrant.key_id == identity["key_id"], ModelAlias.status == "active")))
+
+    def revoke_key(self, key_id: str) -> None:
+        with Session(self.engine) as session, session.begin():
+            key = session.get(VirtualKey, key_id)
+            if key is None:
+                raise ValueError("Key not found")
+            key.status = "revoked"
+            session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.revoked"))
+
+    def rotate_key(self, key_id: str) -> Dict[str, str]:
+        with Session(self.engine) as session, session.begin():
+            key = session.get(VirtualKey, key_id)
+            if key is None or key.status != "active":
+                raise ValueError("Active key required")
+            aliases = list(session.scalars(select(KeyGrant.alias_id).where(KeyGrant.key_id == key_id)))
+            key.status = "revoked"
+            session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.rotated"))
+            return self._insert_key(session, key.account_id, key.name, aliases, key.expires_at)
+
+    def start_attempt(self, identity: Dict[str, str], alias: str, upstream_model: str):
+        request_id, attempt_id = new_id("req"), new_id("att")
+        with Session(self.engine) as session, session.begin():
+            row = session.execute(select(VirtualKey, Account, Tenant).join(
+                Account, VirtualKey.account_id == Account.id).join(
+                Tenant, Account.tenant_id == Tenant.id).where(
+                VirtualKey.id == identity["key_id"]).with_for_update()).first()
+            if row is None:
+                raise ValueError("Key no longer available")
+            key, account, tenant = row
+            expiry = key.expires_at
+            if expiry is not None and expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            granted = session.scalar(select(KeyGrant.key_id).join(
+                ModelAlias, KeyGrant.alias_id == ModelAlias.id).where(
+                KeyGrant.key_id == key.id, KeyGrant.alias_id == alias,
+                ModelAlias.status == "active"))
+            if (key.status != "active" or account.status != "active" or tenant.status != "active"
+                    or (expiry is not None and expiry <= utcnow()) or not granted
+                    or account.id != identity["account_id"] or tenant.id != identity["tenant_id"]):
+                raise ValueError("Key or model no longer available")
+            session.add(RequestFact(id=request_id, tenant_id=identity["tenant_id"],
+                                    account_id=identity["account_id"], key_id=identity["key_id"],
+                                    model_alias=alias))
+            session.add(AttemptFact(id=attempt_id, request_id=request_id,
+                                    upstream_model=upstream_model))
+        return request_id, attempt_id
+
+    def finish_attempt(self, request_id: str, attempt_id: str, status: str,
+                       usage: Optional[dict] = None) -> None:
+        with Session(self.engine) as session, session.begin():
+            request = session.get(RequestFact, request_id)
+            attempt = session.get(AttemptFact, attempt_id)
+            if request is None or attempt is None or attempt.request_id != request_id:
+                raise ValueError("Unknown request or attempt")
+            request.status = status
+            attempt.status = status
+            attempt.usage = usage
+            attempt.usage_status = "confirmed" if usage is not None else "pending"
+
+    def list_requests(self, tenant_id: str, account_id: Optional[str] = None):
+        with Session(self.engine) as session:
+            query = select(RequestFact).where(RequestFact.tenant_id == tenant_id)
+            if account_id is not None:
+                query = query.where(RequestFact.account_id == account_id)
+            return [{"request_id": row.id, "tenant_id": row.tenant_id,
+                     "account_id": row.account_id, "key_id": row.key_id,
+                     "model_alias": row.model_alias, "status": row.status}
+                    for row in session.scalars(query.order_by(RequestFact.created_at, RequestFact.id))]

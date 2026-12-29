@@ -2,7 +2,7 @@
 
 面向 OpenAI / Anthropic 协议的通用 LLM 网关，计划提供统一推理入口、多租户授权、虚拟 Key、模型路由和可追溯账单。后端已选 Python / FastAPI，DeepSeek 用于兼容性验证。
 
-**当前阶段：D2 本地原型已跑通 OpenCode → 网关 → DeepSeek 工具链路；服务端部署和首版功能仍待开发。**
+**当前阶段：D2 本地原型已跑通；首版服务开始实现数据库身份、Key 授权与请求事实。服务器部署和其余功能仍待开发。**
 
 ## 从这里开始
 
@@ -15,6 +15,7 @@
 | [任务清单](docs/backlog.md) | 原有 27 个首版 Issue 和 8 个扩展 Issue，保留编号与启动条件 |
 | [兼容性登记](docs/compatibility.md) | 路由与应用的验证状态和证据要求 |
 | [D2 本地联调](docs/d2-local.md) | 最小网关、OpenCode 配置、实测结果与复现方式 |
+| [首版实现进展](docs/implementation.md) | 数据库身份、迁移、启动方式与当前覆盖范围 |
 | [原始资料归档](archive/README.md) | 导入文件、旧版本、HTML 阅览稿、过程脚本与完整性清单 |
 
 ## 目录
@@ -32,6 +33,7 @@ llmgateway/
 │   └── assets/                # 架构、数据流、依赖和排期 SVG
 ├── examples/contracts/d1.json # 合成输入与预期输出
 ├── gateway/                  # D2 本地 Chat 网关原型
+├── migrations/               # 首版数据库迁移
 ├── d2/opencode.jsonc         # OpenCode 本地项目配置，无凭证
 ├── tests/                    # D2 假上游联调检查
 ├── scripts/check_project.py  # 本地链接、数据格式与归档完整性检查
@@ -46,7 +48,7 @@ llmgateway/
 python3 scripts/check_project.py
 ```
 
-资料校验仅检查本地文件、链接、JSON/SVG 格式和归档哈希。D2 原型的启动与接口验证见[本地联调说明](docs/d2-local.md)，不代表服务器部署或首版验收通过。
+资料校验仅检查本地文件、链接、JSON/SVG 格式和归档哈希。D2 原型的启动见[本地联调说明](docs/d2-local.md)，数据库模式见[实现进展](docs/implementation.md)。两种模式均不代表服务器部署或首版验收通过。
 
 维护以 `docs/` 与 `examples/` 为工作入口。D1 中明确的后续实施决定补充 v0.4；未确认的约定继续保留草案标记。范围、任务或兼容状态有变化时，同步相关清单并附证据。原始导入内容保留在 `archive/`，历史 HTML 作为导入时的阅览快照。
 

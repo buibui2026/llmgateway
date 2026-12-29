@@ -16,8 +16,8 @@ def main():
     parser.add_argument("--credential-file", type=Path, required=True,
                         help="Local env file containing DEEPSEEK_API_KEY")
     args = parser.parse_args()
-    if not os.getenv("GATEWAY_VIRTUAL_KEY"):
-        parser.error("GATEWAY_VIRTUAL_KEY must be set in the local environment")
+    if not os.getenv("GATEWAY_DATABASE_URL") and not os.getenv("GATEWAY_VIRTUAL_KEY"):
+        parser.error("GATEWAY_VIRTUAL_KEY is required without GATEWAY_DATABASE_URL")
     if not args.credential_file.is_file():
         parser.error("Credential file does not exist")
     key = None
