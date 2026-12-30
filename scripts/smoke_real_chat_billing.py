@@ -69,7 +69,7 @@ def main():
         database_url = f"sqlite:///{Path(directory) / 'smoke.db'}"
         os.environ.update({
             "GATEWAY_DATABASE_URL": database_url,
-            "GATEWAY_KEY_PEPPER": "local-smoke-pepper-only-0000000000000000",
+            "GATEWAY_KEY_PEPPER": secrets.token_urlsafe(48),
             "GATEWAY_BILLING_PRICE_VERSION": "smoke_account",
             "GATEWAY_PROVIDER_PRICE_VERSION": "smoke_provider",
             "GATEWAY_BILLING_CURRENCY": "CNY",

@@ -9,12 +9,12 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 | W1.01 身份 | 数据库中的 Tenant、Account 与启停状态；账户用户密码哈希、持久会话、HttpOnly Cookie、登出 CSRF 校验 | 租户及平台管理员角色、完整管理 API、登录限流与生产安全验证 |
 | W1.02 虚拟 Key | 只保存带 pepper 的 HMAC 摘要与显示前缀；到期、吊销、轮换；账户会话可列出及创建 Key，创建使用持久幂等记录，明文只在首次创建响应返回 | 管理端轮换、撤销与修改接口，跨实例并发及吊销时效验证 |
 | W1.03 模型授权 | Key 与模型别名的显式授权，`/v1/models` 按 Key 过滤，未授权模型调用出站前拒绝；账户新 Key 仅能继承本账户已有有效 Key 的模型范围 | 租户层授权、控制台、完整权限审计 |
-| W3.01 请求事实 | 出站前在数据库保存请求和尝试、价格版本；完成后记录状态和原始 usage。缺失或不完整用量进入 pending | 异常恢复、持久缓冲、跨进程账务任务 |
-| W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；配置价格版本后，Chat 终态与用量事件、账本在同一事务保存；事件按版本幂等入账，高版本追加差额 | 真实供应商价格生效规则、后台补记与对账、冲正管理流程 |
+| W3.01 请求事实 | 出站前在数据库保存请求和尝试、价格版本；完成后记录状态和原始 usage。缺失或不完整用量进入 pending；本机恢复命令将超龄 started 尝试收敛为 incomplete/pending，迟到用量可补记 | 持久缓冲、自动后台恢复和人工核对流程 |
+| W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；价格时间窗按模型和请求开始时间选择并固定版本；DeepSeek CNY 成本价及元旦时段在隔离 PostgreSQL 复算通过 | 持久化业务库价格发布、供应方对账和冲正管理流程 |
 | W3.04 消费汇总 | 内部函数和账户会话 API 按币种、Key 汇总账本；账户范围内查询请求列表和明细 | 时间及模型筛选、导出、管理员跨账户视图与前端 |
 | W2 Chat 路线 | D2 代码可在数据库模式鉴权并保存请求事实，保留 Chat 文本、SSE 和工具往返 | Responses、Messages、Chat → Messages 桥接及完整协议回归 |
 
-数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)和[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。当前自动化测试使用临时 SQLite 文件验证同一套 ORM 和迁移；尚未在 PostgreSQL 实例上联调。
+数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)和[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；另已在本机 PostgreSQL 16 临时容器完成迁移及账务路径检查。
 
 账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。数据库模式设置三个价格变量后，Chat 调用从上游 usage 自动生成事件；缺失数量或所需价类时不计金额，保留待核对。未设置价格变量时，仍只保存原始 usage，不生成账本事件。真实价格和渠道时间规则未核实前，不应启用真实调用计费。
 
@@ -50,7 +50,11 @@ uv run python scripts/run_local_gateway.py --credential-file /path/to/local/deep
 
 `GATEWAY_ADMIN_COOKIE_SECURE=0` 只适用于本机 HTTP 回环地址；默认值为 `1`，要求 HTTPS 才发送管理 Cookie。登录接口为 `POST /admin/v1/session`，提交 JSON `username` 和 `password`，响应提供账户身份与 CSRF token；`GET /admin/v1/session` 可读取会话，`DELETE` 需 `X-CSRF-Token`。`GET /admin/v1/keys` 只列当前账户 Key；`POST /admin/v1/keys` 提交 `name` 与 `allowed_models`，并携带 `X-CSRF-Token` 和 `Idempotency-Key`，仅首次创建响应包含 Key 明文。账户只能从已有有效 Key 的模型授权范围内签发新 Key，初始授权仍由本机初始化脚本提供。`GET /admin/v1/usage/summary?currency=CNY` 返回当前账户的金额、待核对次数及按 Key 分类的 Token/金额；`GET /admin/v1/requests` 和 `GET /admin/v1/requests/{id}` 仅查当前账户。推理 Key 不能作为管理会话。当前只允许账户用户角色；租户及平台管理员、完整 Key 生命周期 API 尚未实现。
 
-本地合成计费测试通过内部 `create_price_version` 建立账户价与供应方成本价，并设置 `GATEWAY_BILLING_PRICE_VERSION`、`GATEWAY_PROVIDER_PRICE_VERSION`、`GATEWAY_BILLING_CURRENCY`。这三个变量须同时设置，且引用数据库中同币种的版本；版本缺失时请求在上游调用前返回 503。当前版本仅有单个运行配置价格对，尚未按模型、渠道和调用时间选择真实价格。`billing_summary` 是内部函数，调用方负责账户授权；本机命令以数据库操作者身份运行。
+本地合成计费测试通过内部 `create_price_version` 建立账户价与供应方成本价，并设置 `GATEWAY_BILLING_PRICE_VERSION`、`GATEWAY_PROVIDER_PRICE_VERSION`、`GATEWAY_BILLING_CURRENCY`。这三个变量须同时设置，且引用数据库中同币种的版本；版本缺失时请求在上游调用前返回 503。新增的时间窗模式设置 `GATEWAY_PRICE_SCHEDULE_MODE=1`，清空上述三个静态变量，然后依据已发布的模型、币种、档位及生效区间选择价格；空窗或静态/时间窗混用均在出站前拒绝。用户确认 DeepSeek 账户以 CNY 按实际成本价计费；公开价格和日期依据见[DeepSeek 价格说明](pricing-deepseek.md)。隔离测试已复算，尚未发布到持久化业务库。`billing_summary` 是内部函数，调用方负责账户授权；本机命令以数据库操作者身份运行。
+
+本机价格发布工具为 [`create_price_version.py`](../scripts/create_price_version.py) 与 [`publish_price_schedule.py`](../scripts/publish_price_schedule.py)。分别用 `--help` 查看参数；账户价格和供应方成本价格分别建立版本，JSON 费率文件保留在本机。时间窗使用带时区的 RFC3339 起止时间及核对来源，同一模型冲突窗口会被拒绝，完全相同的重试返回原窗口。DeepSeek 高低峰可用 [`publish_deepseek_calendar.py`](../scripts/publish_deepseek_calendar.py) 按审核日历批量生成，短期清单见[价格核对](pricing-deepseek.md)。用户已确认当前 DeepSeek 账户按成本价计费，其他渠道仍需单独定价。
+
+进程在出站后异常退出时，超过 300 秒仍处于 started 的尝试可由本机操作者运行 `uv run python scripts/recover_attempts.py` 标记为 incomplete/pending；命令不会重发上游请求。之后获得经核对的用量可通过内部补记流程追加新事件版本。当前尚无自动后台任务或持续探针。
 
 本机操作者可在加载数据库环境变量后读取账户汇总；租户与账户 ID 由 `bootstrap_db.py` 创建时输出。该命令直接访问数据库，仅用于受信任的本机运维环境：
 
@@ -66,6 +70,8 @@ uv run python scripts/smoke_real_chat_billing.py --credential-file /path/to/loca
 
 2026-12-30 UTC 在本机执行了上述脚本：HTTP 200、尝试 completed、usage confirmed、用量事件已保存、账本已确认，账户查询金额与该请求账本金额一致。调用正文与凭证均未写入仓库；该记录只验证当前 Chat 路线的本地完整路径，不代表 PostgreSQL、真实价格正确性或服务器部署验收。
 
+同日使用 PostgreSQL 16 临时 Docker 容器及独立的 `llmgateway_test` 数据库运行 [`smoke_postgres.py`](../scripts/smoke_postgres.py)：Alembic 升级、账户会话、Key 签发、价格时间窗、异常恢复、迟到用量补记和重放均通过；按当前 DeepSeek CNY 公开价与元旦假期，用合成 Token 快照复算高峰 ¥10.04、空闲 ¥5.02，账户合计 ¥15.06。另通过本地审核文件发布 33 个短期窗口，重跑后仍为 33 个。`alembic check` 无待迁移变更。该脚本要求 `GATEWAY_DATABASE_URL` 指向名称以 `_test` 结尾的 PostgreSQL 专用库；会插入测试数据，不能指向业务库。联调容器在验证后删除。
+
 ## 验证与下一段工作
 
-运行 `uv run python -m unittest discover -s tests -v`。测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录、非流式及流式 Chat 自动入账，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝。[D1 合成样本](../examples/contracts/d1.json)另外验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段优先补真实价格选择、异常恢复与 PostgreSQL 联调，再完善管理权限、预算和 W2 其余协议路线。
+运行 `uv run python -m unittest discover -s tests -v`。测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录、非流式及流式 Chat 自动入账，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；价格时间窗边界、空窗拒绝与异常恢复另有用例。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段在持久化业务库发布经复核的 CNY 成本价与完整日期窗口；随后补后台恢复、预算和 W2 其余协议路线。

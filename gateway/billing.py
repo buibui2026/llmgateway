@@ -138,6 +138,12 @@ def _apply_in_session(session: Session, event: dict, fingerprint: str) -> str:
         raise ValueError("Usage alias does not match request")
     if event.get("upstream_model", attempt.upstream_model) != attempt.upstream_model:
         raise ValueError("Usage model does not match attempt")
+    if (request.price_version and event["price_version"] != request.price_version or
+            request.provider_price_version and
+            event["provider_price_version"] != request.provider_price_version or
+            request.currency and event["currency"] != request.currency or
+            request.pricing_tier and event.get("pricing_tier") != request.pricing_tier):
+        raise ValueError("Usage price snapshot does not match request")
     prior = session.get(UsageEvent, event["event_id"], with_for_update=True)
     if prior is not None:
         stable = ("request_id", "attempt_id", "tenant_id", "account_id", "key_id", "currency",
@@ -184,6 +190,7 @@ def _apply_in_session(session: Session, event: dict, fingerprint: str) -> str:
                            billable_amount=billable, provider_cost=cost,
                            payload_hash=fingerprint)
         session.add(prior)
+        session.flush()
     else:
         prior.revision = event["revision"]
         prior.usage_status = event["usage_status"]

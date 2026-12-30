@@ -114,6 +114,18 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(summary["pending_attempt_count"], 0)
         self.assertEqual(summary["confirmed_amount"], "0.001800000000")
 
+    def test_request_price_snapshot_cannot_be_replaced(self):
+        price = self.fixture["example_prices"]
+        create_price_version(self.store, "alternative_cny", "CNY", price["per_million"])
+        request_id, attempt_id = self.store.start_attempt(
+            self.store.resolve_key(self.dev["key"]), "coding-main", "FIXTURE_MODEL",
+            price["id"], "fixture_provider_cny_v1", "CNY")
+        event = copy.deepcopy(self.events[0])
+        event.update(event_id="wrong_price_event", request_id=request_id, attempt_id=attempt_id,
+                     price_version="alternative_cny")
+        with self.assertRaisesRegex(ValueError, "price snapshot"):
+            apply_usage_event(self.store, event)
+
 
 if __name__ == "__main__":
     unittest.main()

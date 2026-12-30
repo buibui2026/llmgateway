@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -16,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version
-from gateway.store import AdminCredential, AdminSession, AttemptFact, LedgerEntry, Store, UsageEvent
+from gateway.store import (AdminCredential, AdminSession, AttemptFact, LedgerEntry,
+                           RequestFact, Store, UsageEvent, utcnow)
 from tests.test_d2_gateway import FakeUpstream
 from http.server import ThreadingHTTPServer
 
@@ -33,7 +35,8 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
             "GATEWAY_DATABASE_URL", "GATEWAY_KEY_PEPPER", "GATEWAY_UPSTREAM_URL",
             "GATEWAY_UPSTREAM_MODEL", "DEEPSEEK_API_KEY", "GATEWAY_UPSTREAM_EXTRA_BODY",
             "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
-            "GATEWAY_BILLING_CURRENCY", "GATEWAY_ADMIN_COOKIE_SECURE")}
+            "GATEWAY_BILLING_CURRENCY", "GATEWAY_ADMIN_COOKIE_SECURE",
+            "GATEWAY_PRICE_SCHEDULE_MODE")}
         os.environ.update({"GATEWAY_DATABASE_URL": cls.database_url, "GATEWAY_KEY_PEPPER": "p" * 32,
                            "GATEWAY_UPSTREAM_URL": f"http://127.0.0.1:{cls.server.server_port}/chat/completions",
                            "GATEWAY_UPSTREAM_MODEL": "mock-model", "DEEPSEEK_API_KEY": "test-only-key",
@@ -41,7 +44,8 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
                            "GATEWAY_BILLING_PRICE_VERSION": "test_account_v1",
                            "GATEWAY_PROVIDER_PRICE_VERSION": "test_provider_v1",
                            "GATEWAY_BILLING_CURRENCY": "CNY",
-                           "GATEWAY_ADMIN_COOKIE_SECURE": "0"})
+                           "GATEWAY_ADMIN_COOKIE_SECURE": "0",
+                           "GATEWAY_PRICE_SCHEDULE_MODE": "0"})
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        check=True, capture_output=True, cwd=Path(__file__).resolve().parents[1])
         cls.store = Store(cls.database_url, "p" * 32)
@@ -132,6 +136,44 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(attempt.usage["total_tokens"], 15)
         summary = billing_summary(self.store, self.tenant, self.account, "CNY")
         self.assertEqual(summary["by_key"][key["id"]], "0.000060000000")
+
+    async def test_published_schedule_is_selected_before_upstream(self):
+        now = utcnow()
+        schedule_id = self.store.publish_price_schedule(
+            "coding-main", "mock-model", "deepseek", "test_offpeak", "CNY",
+            now - timedelta(minutes=1), now + timedelta(minutes=1),
+            "test_account_v1", "test_provider_v1", "test-source")
+        key = self.store.create_key(self.account, "scheduled", ["coding-main"])
+        saved = {name: os.environ.get(name) for name in (
+            "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
+            "GATEWAY_BILLING_CURRENCY", "GATEWAY_PRICE_SCHEDULE_MODE",
+            "GATEWAY_UPSTREAM_MODEL")}
+        os.environ.update({"GATEWAY_PRICE_SCHEDULE_MODE": "1",
+                           "GATEWAY_BILLING_PRICE_VERSION": "",
+                           "GATEWAY_PROVIDER_PRICE_VERSION": "", "GATEWAY_BILLING_CURRENCY": ""})
+        try:
+            response = await self.client.post("/v1/chat/completions", json={
+                "model": "coding-main", "messages": [{"role": "user", "content": "hello"}]},
+                headers={"Authorization": f"Bearer {key['key']}"})
+            before = len(FakeUpstream.bodies)
+            os.environ["GATEWAY_UPSTREAM_MODEL"] = "unpriced-model"
+            blocked = await self.client.post("/v1/chat/completions", json={
+                "model": "coding-main", "messages": [{"role": "user", "content": "hello"}]},
+                headers={"Authorization": f"Bearer {key['key']}"})
+            self.assertEqual(blocked.status_code, 503)
+            self.assertEqual(len(FakeUpstream.bodies), before)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.assertEqual(response.status_code, 200)
+        with Session(self.store.engine) as session:
+            request = session.get(RequestFact, response.headers["x-request-id"])
+            self.assertEqual((request.price_schedule_id, request.pricing_tier),
+                             (schedule_id, "test_offpeak"))
+            self.assertIsNotNone(session.query(UsageEvent).filter_by(request_id=request.id).one())
 
     async def test_missing_usage_stays_pending_and_missing_price_blocks_upstream(self):
         key = self.store.create_key(self.account, "pending", ["coding-main"])

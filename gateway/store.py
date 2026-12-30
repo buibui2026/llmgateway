@@ -112,6 +112,8 @@ class RequestFact(Base):
     price_version: Mapped[Optional[str]] = mapped_column(String(100))
     provider_price_version: Mapped[Optional[str]] = mapped_column(String(100))
     currency: Mapped[Optional[str]] = mapped_column(String(3))
+    price_schedule_id: Mapped[Optional[str]] = mapped_column(String(48))
+    pricing_tier: Mapped[Optional[str]] = mapped_column(String(48))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="started")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -140,6 +142,22 @@ class PriceVersion(Base):
     id: Mapped[str] = mapped_column(String(100), primary_key=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     rates: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PriceSchedule(Base):
+    __tablename__ = "price_schedules"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    model_alias: Mapped[str] = mapped_column(ForeignKey("model_aliases.id"), nullable=False, index=True)
+    upstream_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    pricing_tier: Mapped[str] = mapped_column(String(48), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    price_version: Mapped[str] = mapped_column(ForeignKey("price_versions.id"), nullable=False)
+    provider_price_version: Mapped[str] = mapped_column(ForeignKey("price_versions.id"), nullable=False)
+    source_ref: Mapped[str] = mapped_column(String(500), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -281,6 +299,57 @@ class Store:
         with Session(self.engine) as session, session.begin():
             session.add(ModelAlias(id=alias))
 
+    def publish_price_schedule(self, model_alias: str, upstream_model: str,
+                               provider_type: str, pricing_tier: str, currency: str,
+                               starts_at: datetime, ends_at: datetime,
+                               price_version: str, provider_price_version: str,
+                               source_ref: str) -> str:
+        if (not model_alias or len(model_alias) > 100 or not upstream_model
+                or len(upstream_model) > 100 or not provider_type or len(provider_type) > 48
+                or not pricing_tier or len(pricing_tier) > 48 or not source_ref
+                or len(source_ref) > 500 or len(currency) != 3 or not currency.isalpha()
+                or not currency.isupper() or starts_at.tzinfo is None
+                or starts_at.utcoffset() is None or ends_at.tzinfo is None
+                or ends_at.utcoffset() is None or starts_at >= ends_at):
+            raise ValueError("Invalid price schedule")
+        starts_at = starts_at.astimezone(timezone.utc)
+        ends_at = ends_at.astimezone(timezone.utc)
+        with Session(self.engine) as session, session.begin():
+            alias = session.get(ModelAlias, model_alias, with_for_update=True)
+            customer = session.get(PriceVersion, price_version)
+            provider = session.get(PriceVersion, provider_price_version)
+            if (alias is None or alias.status != "active" or customer is None or
+                    provider is None or customer.currency != currency or provider.currency != currency):
+                raise BillingConfigurationError("Price schedule references unavailable")
+            overlap = session.scalar(select(PriceSchedule).where(
+                PriceSchedule.model_alias == model_alias,
+                PriceSchedule.upstream_model == upstream_model,
+                PriceSchedule.starts_at < ends_at,
+                PriceSchedule.ends_at > starts_at))
+            if overlap is not None:
+                saved_start = (overlap.starts_at.replace(tzinfo=timezone.utc)
+                               if overlap.starts_at.tzinfo is None
+                               else overlap.starts_at.astimezone(timezone.utc))
+                saved_end = (overlap.ends_at.replace(tzinfo=timezone.utc)
+                             if overlap.ends_at.tzinfo is None
+                             else overlap.ends_at.astimezone(timezone.utc))
+                if ((saved_start, saved_end, overlap.provider_type, overlap.pricing_tier,
+                     overlap.currency, overlap.price_version, overlap.provider_price_version,
+                     overlap.source_ref) ==
+                        (starts_at, ends_at, provider_type, pricing_tier, currency,
+                         price_version, provider_price_version, source_ref)):
+                    return overlap.id
+                raise BillingConfigurationError("Overlapping price schedule")
+            schedule_id = new_id("sch")
+            session.add(PriceSchedule(id=schedule_id, model_alias=model_alias,
+                                      upstream_model=upstream_model, provider_type=provider_type,
+                                      pricing_tier=pricing_tier, currency=currency,
+                                      starts_at=starts_at, ends_at=ends_at,
+                                      price_version=price_version,
+                                      provider_price_version=provider_price_version,
+                                      source_ref=source_ref))
+        return schedule_id
+
     def _insert_key(self, session: Session, account_id: str, name: str,
                     aliases: Iterable[str], expires_at: Optional[datetime]):
         plaintext = "gw_" + secrets.token_urlsafe(32)
@@ -288,6 +357,7 @@ class Store:
         session.add(VirtualKey(id=key_id, account_id=account_id, name=name,
                                prefix=plaintext[:12], digest=self._digest(plaintext),
                                expires_at=expires_at))
+        session.flush()
         for alias in aliases:
             session.add(KeyGrant(key_id=key_id, alias_id=alias))
         session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.created"))
@@ -423,11 +493,14 @@ class Store:
     def start_attempt(self, identity: Dict[str, str], alias: str, upstream_model: str,
                       price_version: Optional[str] = None,
                       provider_price_version: Optional[str] = None,
-                      currency: Optional[str] = None):
+                      currency: Optional[str] = None, scheduled: bool = False,
+                      at_time: Optional[datetime] = None):
         request_id, attempt_id = new_id("req"), new_id("att")
         billing_fields = (price_version, provider_price_version, currency)
         if any(billing_fields) and not all(billing_fields):
             raise BillingConfigurationError("Complete billing configuration required")
+        if scheduled and any(billing_fields):
+            raise BillingConfigurationError("Static and scheduled prices cannot be combined")
         with Session(self.engine) as session, session.begin():
             row = session.execute(select(VirtualKey, Account, Tenant).join(
                 Account, VirtualKey.account_id == Account.id).join(
@@ -447,6 +520,22 @@ class Store:
                     or (expiry is not None and expiry <= utcnow()) or not granted
                     or account.id != identity["account_id"] or tenant.id != identity["tenant_id"]):
                 raise ValueError("Key or model no longer available")
+            schedule = None
+            if scheduled:
+                moment = at_time or utcnow()
+                if moment.tzinfo is None:
+                    raise BillingConfigurationError("Timezone-aware pricing time required")
+                schedules = list(session.scalars(select(PriceSchedule).where(
+                    PriceSchedule.model_alias == alias,
+                    PriceSchedule.upstream_model == upstream_model,
+                    PriceSchedule.starts_at <= moment,
+                    PriceSchedule.ends_at > moment)))
+                if len(schedules) != 1:
+                    raise BillingConfigurationError("Unique active price schedule required")
+                schedule = schedules[0]
+                price_version = schedule.price_version
+                provider_price_version = schedule.provider_price_version
+                currency = schedule.currency
             if price_version:
                 customer_price = session.get(PriceVersion, price_version)
                 provider_price = session.get(PriceVersion, provider_price_version)
@@ -456,18 +545,24 @@ class Store:
             session.add(RequestFact(id=request_id, tenant_id=identity["tenant_id"],
                                     account_id=identity["account_id"], key_id=identity["key_id"],
                                     model_alias=alias, price_version=price_version,
-                                    provider_price_version=provider_price_version, currency=currency))
+                                    provider_price_version=provider_price_version, currency=currency,
+                                    price_schedule_id=schedule.id if schedule else None,
+                                    pricing_tier=schedule.pricing_tier if schedule else None))
+            session.flush()
             session.add(AttemptFact(id=attempt_id, request_id=request_id,
                                     upstream_model=upstream_model))
         return request_id, attempt_id
 
     def finish_attempt(self, request_id: str, attempt_id: str, status: str,
-                       usage: Optional[dict] = None) -> None:
+                       usage: Optional[dict] = None,
+                       expected_status: Optional[str] = None) -> bool:
         with Session(self.engine) as session, session.begin():
             request = session.get(RequestFact, request_id)
-            attempt = session.get(AttemptFact, attempt_id)
+            attempt = session.get(AttemptFact, attempt_id, with_for_update=True)
             if request is None or attempt is None or attempt.request_id != request_id:
                 raise ValueError("Unknown request or attempt")
+            if expected_status is not None and attempt.status != expected_status:
+                return False
             request.status = status
             attempt.status = status
             attempt.usage = usage
@@ -484,20 +579,44 @@ class Store:
                     except (AttributeError, ValueError):
                         normalized = None
                 attempt.usage_status = "confirmed" if normalized is not None else "pending"
+                event_id = f"usage_{attempt_id}"
+                prior = session.get(UsageEvent, event_id, with_for_update=True)
                 event = {
-                    "event_id": f"usage_{attempt_id}", "revision": 1,
+                    "event_id": event_id, "revision": prior.revision if prior else 1,
                     "request_id": request_id, "attempt_id": attempt_id,
                     "tenant_id": request.tenant_id, "account_id": request.account_id,
                     "key_id": request.key_id, "model_alias": request.model_alias,
                     "upstream_model": attempt.upstream_model, "currency": request.currency,
                     "price_version": request.price_version,
                     "provider_price_version": request.provider_price_version,
+                    **({"pricing_tier": request.pricing_tier} if request.pricing_tier else {}),
                     "usage_status": "confirmed" if normalized is not None else "pending",
                     "usage": normalized if normalized is not None else {
                         "input_uncached": None, "input_cache_read": None,
                         "input_cache_write": None, "output": None},
                 }
-                _apply_in_session(session, event, _fingerprint(event))
+                fingerprint = _fingerprint(event)
+                if prior is not None and fingerprint != prior.payload_hash:
+                    event["revision"] = prior.revision + 1
+                    fingerprint = _fingerprint(event)
+                _apply_in_session(session, event, fingerprint)
+        return True
+
+    def recover_abandoned_attempts(self, older_than_seconds: int = 300, limit: int = 100):
+        """Close stale started attempts without sending another upstream request."""
+        if older_than_seconds < 0 or not 1 <= limit <= 1000:
+            raise ValueError("Invalid recovery interval or limit")
+        cutoff = utcnow() - timedelta(seconds=older_than_seconds)
+        with Session(self.engine) as session:
+            rows = list(session.execute(select(AttemptFact.request_id, AttemptFact.id).where(
+                AttemptFact.status == "started", AttemptFact.created_at <= cutoff).order_by(
+                AttemptFact.created_at, AttemptFact.id).limit(limit)))
+        recovered = []
+        for request_id, attempt_id in rows:
+            if self.finish_attempt(request_id, attempt_id, "incomplete", None,
+                                   expected_status="started"):
+                recovered.append(attempt_id)
+        return recovered
 
     def list_requests(self, tenant_id: str, account_id: Optional[str] = None):
         with Session(self.engine) as session:
@@ -528,6 +647,8 @@ class Store:
                                  "price_version": event.price_version if event else request.price_version})
             return {"request_id": request.id, "key_id": request.key_id,
                     "model_alias": request.model_alias, "status": request.status,
+                    "price_schedule_id": request.price_schedule_id,
+                    "pricing_tier": request.pricing_tier,
                     "created_at": request.created_at.isoformat(), "attempts": attempts}
 
     def list_account_request_ids(self, tenant_id: str, account_id: str, limit: int,

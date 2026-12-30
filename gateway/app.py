@@ -36,6 +36,7 @@ def settings() -> Dict[str, str]:
         "billing_price_version": os.getenv("GATEWAY_BILLING_PRICE_VERSION", ""),
         "provider_price_version": os.getenv("GATEWAY_PROVIDER_PRICE_VERSION", ""),
         "billing_currency": os.getenv("GATEWAY_BILLING_CURRENCY", ""),
+        "price_schedule_mode": os.getenv("GATEWAY_PRICE_SCHEDULE_MODE", "0"),
         "admin_cookie_secure": os.getenv("GATEWAY_ADMIN_COOKIE_SECURE", "1"),
     }
 
@@ -341,7 +342,7 @@ async def chat(request: Request, authorization: str = Header(default="")):
             request_id, attempt_id = await run_in_threadpool(
                 store.start_attempt, identity, cfg["alias"], cfg["upstream_model"],
                 cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
-                cfg["billing_currency"] or None)
+                cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1")
         except BillingConfigurationError:
             raise HTTPException(status_code=503, detail="Billing configuration unavailable")
         except ValueError:

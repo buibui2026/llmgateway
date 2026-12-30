@@ -5,10 +5,12 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from gateway.store import AttemptFact, Store, VirtualKey, utcnow
+from gateway.billing import billing_summary, create_price_version
+from gateway.store import (AttemptFact, BillingConfigurationError, LedgerEntry,
+                           RequestFact, Store, UsageEvent, VirtualKey, utcnow)
 
 
 class StoreTests(unittest.TestCase):
@@ -65,6 +67,72 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(attempt.usage["prompt_tokens"], 10)
             pending = session.get(AttemptFact, att_b)
             self.assertEqual(pending.usage_status, "pending")
+
+    def test_recovery_is_pending_and_late_usage_adjusts_once(self):
+        rates = {"input_uncached": "2", "output": "8"}
+        create_price_version(self.store, "customer", "CNY", rates)
+        create_price_version(self.store, "provider", "CNY", rates)
+        key = self.store.create_key(self.account_a, "recover", ["coding-main"])
+        request_id, attempt_id = self.store.start_attempt(
+            self.store.resolve_key(key["key"]), "coding-main", "mock-model",
+            "customer", "provider", "CNY")
+        with Session(self.store.engine) as session, session.begin():
+            session.get(AttemptFact, attempt_id).created_at = utcnow() - timedelta(minutes=10)
+        self.assertEqual(self.store.recover_abandoned_attempts(), [attempt_id])
+        self.assertEqual(self.store.recover_abandoned_attempts(), [])
+        with Session(self.store.engine) as session:
+            attempt = session.get(AttemptFact, attempt_id)
+            event = session.get(UsageEvent, f"usage_{attempt_id}")
+            self.assertEqual((attempt.status, attempt.usage_status), ("incomplete", "pending"))
+            self.assertEqual((event.revision, event.usage_status), (1, "pending"))
+            self.assertEqual(session.scalar(select(func.count()).select_from(LedgerEntry)), 0)
+        self.assertEqual(billing_summary(self.store, self.tenant_a, self.account_a, "CNY")[
+            "pending_attempt_count"], 1)
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        self.store.finish_attempt(request_id, attempt_id, "completed", usage)
+        self.store.finish_attempt(request_id, attempt_id, "completed", usage)
+        with Session(self.store.engine) as session:
+            event = session.get(UsageEvent, f"usage_{attempt_id}")
+            self.assertEqual((event.revision, event.usage_status), (2, "confirmed"))
+            self.assertEqual(session.scalar(select(func.count()).select_from(LedgerEntry)), 1)
+        summary = billing_summary(self.store, self.tenant_a, self.account_a, "CNY")
+        self.assertEqual(summary["pending_attempt_count"], 0)
+        self.assertEqual(summary["confirmed_amount"], "0.000060000000")
+
+    def test_price_schedule_boundary_and_fail_closed(self):
+        create_price_version(self.store, "account-offpeak", "CNY", {"input_uncached": "1"})
+        create_price_version(self.store, "provider-offpeak", "CNY", {"input_uncached": "1"})
+        create_price_version(self.store, "account-peak", "CNY", {"input_uncached": "2"})
+        create_price_version(self.store, "provider-peak", "CNY", {"input_uncached": "2"})
+        now = utcnow()
+        first = self.store.publish_price_schedule("coding-main", "mock-model", "deepseek",
+                                                  "offpeak", "CNY", now - timedelta(hours=1), now,
+                                                  "account-offpeak", "provider-offpeak", "test-source")
+        self.assertEqual(first, self.store.publish_price_schedule(
+            "coding-main", "mock-model", "deepseek", "offpeak", "CNY",
+            now - timedelta(hours=1), now, "account-offpeak", "provider-offpeak", "test-source"))
+        second = self.store.publish_price_schedule("coding-main", "mock-model", "deepseek",
+                                                   "peak", "CNY", now, now + timedelta(hours=1),
+                                                   "account-peak", "provider-peak", "test-source")
+        key = self.store.create_key(self.account_a, "price-test", ["coding-main"])
+        identity = self.store.resolve_key(key["key"])
+        old_request, _ = self.store.start_attempt(identity, "coding-main", "mock-model",
+                                                   scheduled=True, at_time=now - timedelta(seconds=1))
+        new_request, _ = self.store.start_attempt(identity, "coding-main", "mock-model",
+                                                   scheduled=True, at_time=now)
+        with Session(self.store.engine) as session:
+            old = session.get(RequestFact, old_request)
+            new = session.get(RequestFact, new_request)
+            self.assertEqual((old.price_schedule_id, old.price_version), (first, "account-offpeak"))
+            self.assertEqual((new.price_schedule_id, new.price_version,
+                              new.pricing_tier), (second, "account-peak", "peak"))
+        with self.assertRaises(BillingConfigurationError):
+            self.store.start_attempt(identity, "coding-main", "mock-model",
+                                     scheduled=True, at_time=now + timedelta(hours=2))
+        with self.assertRaises(BillingConfigurationError):
+            self.store.publish_price_schedule("coding-main", "mock-model", "deepseek", "bad",
+                                              "CNY", now, now + timedelta(minutes=5),
+                                              "account-peak", "provider-peak", "test-source")
 
 
 if __name__ == "__main__":
