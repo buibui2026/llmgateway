@@ -14,10 +14,11 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 | W3.04 消费汇总 | 内部函数和账户会话 API 按币种、Key 汇总账本；账户范围内查询请求列表和明细 | 时间及模型筛选、导出、管理员跨账户视图与前端 |
 | W2 Chat 路线 | 数据库模式由别名选择 OpenAI Chat 渠道、真实模型、地址及凭证环境变量；双假上游验证路由、授权和请求事实；保留 Chat 文本、SSE 和工具往返 | 能力匹配、多候选优先级、Responses、Chat → Messages 桥接及真实新增供应商验证 |
 | W2 Messages 原生及 Chat 桥接 | 数据库模式支持 `/v1/messages` 的 x-api-key/Bearer 虚拟 Key、渠道出站、文本、SSE、工具内容块往返和独立用量归一化；Chat → Messages 的文本、流式及工具两轮映射通过假上游测试 | DeepSeek 等真实 Messages 渠道联调、完整参数矩阵、取消/背压专项验证 |
+| W2 Responses 原生路线 | 数据库模式支持 `/v1/responses` 的 Key 授权、文本、函数调用结果回传、SSE 终态和独立用量归一化；假上游测试通过 | DeepSeek 等真实 Responses 渠道联调、完整参数矩阵和复杂流事件专项验证 |
 
 数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)、[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)、[`0007 渠道路由`](../migrations/versions/0007_channels_routes.py)和[`0008 Messages 协议`](../migrations/versions/0008_messages_protocol.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；已在本机 PostgreSQL 16 临时容器完成 0008 迁移、Messages 原生及桥接账务路径检查，`alembic check` 无待迁移变更。
 
-账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。数据库模式设置三个价格变量后，Chat 与 Messages 调用按各自 usage 结构生成事件；Messages 的普通输入、缓存读、缓存写和输出计数独立，不相加到普通输入。缺失数量、未支持的服务器工具或缓存写细分、所需价类缺失时不计金额，保留待核对。未设置价格变量时，仍只保存原始 usage，不生成账本事件。真实价格和渠道时间规则未核实前，不应启用真实调用计费。
+账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。数据库模式设置三个价格变量后，Chat、Messages 和 Responses 调用按各自 usage 结构生成事件；Messages 的普通输入、缓存读、缓存写和输出计数独立，Responses 的普通输入从总输入扣除缓存读写。缺失数量、未支持的服务器工具或缓存写细分、所需价类缺失时不计金额，保留待核对。未设置价格变量时，仍只保存原始 usage，不生成账本事件。真实价格和渠道时间规则未核实前，不应启用真实调用计费。
 
 ## 本地数据库模式
 
@@ -70,6 +71,19 @@ uv run python scripts/grant_chat_model.py --key-id key_... --alias coding-messag
 ```
 
 Messages 客户端调用网关的 `POST /v1/messages`，以 `x-api-key` 或 `Authorization: Bearer` 提供虚拟 Key，并提交 `model`、`messages`、`max_tokens`。两种凭证头同时出现返回 400。渠道使用自身配置的 `x-api-key` 或 Bearer 方式出站，响应模型名仍为对外别名。相同别名也可供 Chat 客户端调用 `POST /v1/chat/completions`，网关将文本和客户端函数工具映射到 Messages 上游；无法无损转换的参数和内容会在出站前返回 400。当前每个别名只有一条活动上游路由；若 Chat 与 Messages 都需要独立原生路线，先登记不同别名。Messages SSE 用 `message_stop` 判断完成，缺最终用量标记待核对；桥接流缺少正常终态不会发送 Chat 的 `[DONE]`。出站协议和用量字段依据[Anthropic Messages 流式文档](https://platform.claude.com/docs/en/build-with-claude/streaming)、[缓存用量说明](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)与[DeepSeek Anthropic 兼容文档](https://api-docs.deepseek.com/guides/anthropic_api/)核对；真实供应商及应用尚未复验。
+
+### 接入 OpenAI Responses 模型
+
+Responses 使用独立的模型别名和渠道，已有 Chat/Messages 别名不能直接共用同一条路由。以下是本地操作者的配置示例，实际地址和模型能力需在真实联调前核对：
+
+```sh
+uv run python scripts/add_responses_model.py --alias coding-responses \
+  --provider deepseek --responses-url https://api.deepseek.com/responses \
+  --upstream-model deepseek-flash --credential-env DEEPSEEK_API_KEY
+uv run python scripts/grant_chat_model.py --key-id key_... --alias coding-responses
+```
+
+客户端以 Bearer 虚拟 Key 调用 `POST /v1/responses`。当前处理文本、客户端函数工具及完整上下文回传，保留 `function_call.call_id` 与 `function_call_output.call_id`；`store` 固定为 `false`，服务端会话引用、内置工具和多模态输入在出站前拒绝。流式保留带类型的事件及 `sequence_number`，从终态事件中的 `response.usage` 入账；没有终态时记录不完整和待核对。依据[OpenAI Responses 流式文档](https://developers.openai.com/api/docs/guides/streaming-responses)与[DeepSeek Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)实现；目前只有假上游证据。
 
 账户登录由本机操作者创建。先在仓库外准备仅自己可读的密码文件，再用 `bootstrap_db.py` 输出的 account ID 运行：
 

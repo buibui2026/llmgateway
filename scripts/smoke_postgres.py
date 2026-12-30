@@ -145,7 +145,26 @@ def main():
         assert request.entry_protocol == "openai_chat"
         assert request.upstream_protocol == "anthropic_messages"
         assert event.billable_amount == "0.000060000000"
-    print("PostgreSQL migration, Key, Messages bridge, recovery, replay and CNY pricing: passed")
+    responses_alias = "pg_responses_" + suffix
+    store.create_alias(responses_alias)
+    responses_channel = store.create_channel(
+        "test-provider", "https://example.test/v1/responses", "TEST_PROVIDER_KEY")
+    responses_route = store.create_route(responses_alias, responses_channel, "mock-responses",
+                                         protocol="openai_responses")
+    responses_key = store.create_key(account, "responses", [responses_alias])
+    responses_request, responses_attempt = store.start_attempt(
+        store.resolve_key(responses_key["key"]), responses_alias, "mock-responses",
+        customer, provider, "CNY", route_id=responses_route,
+        provider_type="test-provider", entry_protocol="openai_responses")
+    store.finish_attempt(responses_request, responses_attempt, "completed",
+                         {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
+    with Session(store.engine) as session:
+        request = session.get(RequestFact, responses_request)
+        event = session.get(UsageEvent, f"usage_{responses_attempt}")
+        assert request.entry_protocol == "openai_responses"
+        assert request.route_id == responses_route
+        assert event.billable_amount == "0.000060000000"
+    print("PostgreSQL migration, three routes, recovery, replay and CNY pricing: passed")
 
 
 if __name__ == "__main__":

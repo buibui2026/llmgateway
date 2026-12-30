@@ -354,7 +354,7 @@ class Store:
     def create_route(self, alias: str, channel_id: str, upstream_model: str,
                      protocol: str = "openai_chat") -> str:
         if (not upstream_model or len(upstream_model) > 100 or
-                protocol not in ("openai_chat", "anthropic_messages")):
+                protocol not in ("openai_chat", "anthropic_messages", "openai_responses")):
             raise ValueError("Invalid route configuration")
         route_id = new_id("rte")
         with Session(self.engine) as session, session.begin():
@@ -602,7 +602,8 @@ class Store:
         if (entry_protocol, upstream_protocol) not in (
                 ("openai_chat", "openai_chat"),
                 ("anthropic_messages", "anthropic_messages"),
-                ("openai_chat", "anthropic_messages")):
+                ("openai_chat", "anthropic_messages"),
+                ("openai_responses", "openai_responses")):
             raise ValueError("Unsupported protocol")
         request_id, attempt_id = new_id("req"), new_id("att")
         billing_fields = (price_version, provider_price_version, currency)
@@ -696,10 +697,12 @@ class Store:
             attempt.usage_status = "confirmed" if usage is not None else "pending"
             if request.price_version:
                 from gateway.billing import (_apply_in_session, _fingerprint,
-                                             normalize_chat_usage, normalize_messages_usage, price_usage)
-                normalized = (normalize_messages_usage(usage)
-                              if request.upstream_protocol == "anthropic_messages"
-                              else normalize_chat_usage(usage))
+                                             normalize_chat_usage, normalize_messages_usage,
+                                             normalize_responses_usage, price_usage)
+                normalizers = {"openai_chat": normalize_chat_usage,
+                               "anthropic_messages": normalize_messages_usage,
+                               "openai_responses": normalize_responses_usage}
+                normalized = normalizers[request.upstream_protocol](usage)
                 if normalized is not None:
                     try:
                         customer_price = session.get(PriceVersion, request.price_version)

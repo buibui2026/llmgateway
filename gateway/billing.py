@@ -75,6 +75,37 @@ def normalize_messages_usage(raw):
     return dict(zip(("input_uncached", "input_cache_read", "input_cache_write", "output"), values))
 
 
+def normalize_responses_usage(raw):
+    """Responses input_tokens includes cache reads and writes; output includes reasoning."""
+    if not isinstance(raw, dict):
+        return None
+    prompt, output = raw.get("input_tokens"), raw.get("output_tokens")
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+           for value in (prompt, output)):
+        return None
+    details = raw.get("input_tokens_details") or {}
+    if not isinstance(details, dict):
+        return None
+    read = details.get("cached_tokens", 0)
+    write = details.get("cache_write_tokens", 0)
+    if (any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in (read, write)) or read + write > prompt):
+        return None
+    write_details = details.get("cache_write_tokens_details")
+    if write_details is not None and (not isinstance(write_details, dict)
+                                      or any(write_details.values())):
+        return None
+    tool_use = raw.get("server_tool_use")
+    if tool_use is not None and (not isinstance(tool_use, dict) or any(tool_use.values())):
+        return None
+    total = raw.get("total_tokens")
+    if total is not None and (isinstance(total, bool) or not isinstance(total, int)
+                              or total != prompt + output):
+        return None
+    return {"input_uncached": prompt - read - write, "input_cache_read": read,
+            "input_cache_write": write, "output": output}
+
+
 def amount_string(value: Decimal) -> str:
     return format(value.quantize(QUANTUM, rounding=ROUND_HALF_EVEN), ".12f")
 

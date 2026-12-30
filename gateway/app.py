@@ -327,6 +327,8 @@ async def chat(request: Request, authorization: str = Header(default="")):
             raise HTTPException(status_code=503, detail="Route store unavailable")
         if route is None:
             raise HTTPException(status_code=404, detail="Unknown model alias")
+        if route["protocol"] not in ("openai_chat", "anthropic_messages"):
+            raise HTTPException(status_code=400, detail="Model does not support Chat input")
         upstream_key = os.getenv(route["credential_env"], "")
         upstream_url = route["url"]
         upstream_model = route["upstream_model"]
@@ -482,6 +484,30 @@ def messages_error(status: int, error_type: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={
         "type": "error", "error": {"type": error_type, "message": message}},
         headers={"X-Request-ID": f"req_{uuid.uuid4().hex}"})
+
+
+@app.post("/v1/responses")
+async def responses(request: Request, authorization: str = Header(default="")):
+    cfg = settings()
+    store, identity = await authorize(authorization, cfg)
+    if store is None:
+        raise HTTPException(status_code=503, detail="Responses route is not configured")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"]:
+        raise HTTPException(status_code=400, detail="model is required")
+    alias = body["model"]
+    await authorize(authorization, cfg, alias)
+    try:
+        route = await run_in_threadpool(store.resolve_route, alias, "openai_responses")
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Route store unavailable")
+    if route is None:
+        raise HTTPException(status_code=404, detail="Unknown Responses model alias")
+    from gateway.responses import proxy_responses
+    return await proxy_responses(store, identity, cfg, route, alias, body)
 
 
 @app.post("/v1/messages")

@@ -7,7 +7,7 @@
 | 路线 | 入口 | 上游协议 | 文本 | SSE | 函数工具 | 真实渠道与证据 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Chat → Chat | `/v1/chat/completions` | OpenAI Chat | D2 本地通过 | D2 本地通过 | D2 OpenCode 本地通过 | DeepSeek `deepseek-flash`；[D2 记录](d2-local.md)；首版验收待执行 |
-| Responses → Responses | `/v1/responses` | OpenAI Responses | 未执行 | 未执行 | 未执行 | DeepSeek 官方列出该接口，网关尚未实现与实测 |
+| Responses → Responses | `/v1/responses` | OpenAI Responses | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_responses_gateway.py`](../tests/test_responses_gateway.py)；DeepSeek 真实渠道待验证 |
 | Messages → Messages | `/v1/messages` | Anthropic Messages | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_messages_gateway.py`](../tests/test_messages_gateway.py)；DeepSeek 兼容渠道待真实调用 |
 | Chat → Messages | `/v1/chat/completions` | Anthropic Messages | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_messages_gateway.py`](../tests/test_messages_gateway.py)；真实应用与渠道待验证 |
 
