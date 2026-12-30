@@ -2,12 +2,14 @@
 
 import hashlib
 import hmac
+import json
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, Optional
 
-from sqlalchemy import DateTime, ForeignKey, JSON, Integer, String, UniqueConstraint, create_engine, select, tuple_
+from sqlalchemy import DateTime, ForeignKey, JSON, Integer, String, UniqueConstraint, create_engine, or_, select, tuple_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -24,6 +26,10 @@ class Base(DeclarativeBase):
 
 
 class BillingConfigurationError(ValueError):
+    pass
+
+
+class IdempotencyConflict(ValueError):
     pass
 
 
@@ -82,6 +88,18 @@ class KeyGrant(Base):
     __tablename__ = "key_grants"
     key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), primary_key=True)
     alias_id: Mapped[str] = mapped_column(ForeignKey("model_aliases.id"), primary_key=True)
+
+
+class KeyCreationRequest(Base):
+    __tablename__ = "key_creation_requests"
+    __table_args__ = (UniqueConstraint("account_id", "idempotency_digest",
+                                     name="uq_key_creation_account_idempotency"),)
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    idempotency_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class RequestFact(Base):
@@ -292,6 +310,64 @@ class Store:
             if available != aliases:
                 raise ValueError("Unknown or disabled model alias")
             return self._insert_key(session, account_id, name, aliases, expires_at)
+
+    def create_account_key(self, account_id: str, name: str, aliases: Iterable[str],
+                           idempotency_key: str):
+        aliases = set(aliases)
+        if not name or len(name) > 200 or not aliases or any(
+                not isinstance(alias, str) or not alias for alias in aliases):
+            raise ValueError("Key name and model aliases required")
+        if not 16 <= len(idempotency_key) <= 200:
+            raise ValueError("Idempotency-Key must be 16 to 200 characters")
+        payload_hash = hashlib.sha256(json.dumps({"name": name, "aliases": sorted(aliases)},
+                                                 sort_keys=True).encode()).hexdigest()
+        dedupe_digest = self._digest("key-create:" + idempotency_key)
+        for retry in range(2):
+            try:
+                with Session(self.engine) as session, session.begin():
+                    existing = session.scalar(select(KeyCreationRequest).where(
+                        KeyCreationRequest.account_id == account_id,
+                        KeyCreationRequest.idempotency_digest == dedupe_digest).with_for_update())
+                    if existing is not None:
+                        if existing.payload_hash != payload_hash:
+                            raise IdempotencyConflict("Idempotency-Key used with different request")
+                        key = session.get(VirtualKey, existing.key_id)
+                        return {"id": key.id, "name": key.name, "prefix": key.prefix,
+                                "status": key.status, "allowed_models": sorted(aliases),
+                                "replayed": True}
+                    account = session.get(Account, account_id)
+                    if account is None or account.status != "active":
+                        raise ValueError("Active account required")
+                    tenant = session.get(Tenant, account.tenant_id)
+                    if tenant is None or tenant.status != "active":
+                        raise ValueError("Active tenant required")
+                    allowed = set(session.scalars(select(KeyGrant.alias_id).join(
+                        VirtualKey, KeyGrant.key_id == VirtualKey.id).join(
+                        ModelAlias, KeyGrant.alias_id == ModelAlias.id).where(
+                        VirtualKey.account_id == account_id, VirtualKey.status == "active",
+                        or_(VirtualKey.expires_at.is_(None), VirtualKey.expires_at > utcnow()),
+                        ModelAlias.status == "active")))
+                    if not aliases <= allowed:
+                        raise PermissionError("Model alias outside account authorization")
+                    created = self._insert_key(session, account_id, name, aliases, None)
+                    session.add(KeyCreationRequest(id=new_id("idem"), account_id=account_id,
+                                                   idempotency_digest=dedupe_digest,
+                                                   payload_hash=payload_hash,
+                                                   key_id=created["id"]))
+                    return {**created, "name": name, "status": "active",
+                            "allowed_models": sorted(aliases), "replayed": False}
+            except IntegrityError:
+                if retry:
+                    raise
+        raise RuntimeError("Key creation could not be resolved")
+
+    def list_account_keys(self, account_id: str):
+        with Session(self.engine) as session:
+            keys = list(session.scalars(select(VirtualKey).where(
+                VirtualKey.account_id == account_id).order_by(VirtualKey.created_at, VirtualKey.id)))
+            return [{"id": key.id, "name": key.name, "prefix": key.prefix,
+                     "status": key.status, "allowed_models": sorted(session.scalars(select(
+                         KeyGrant.alias_id).where(KeyGrant.key_id == key.id)))} for key in keys]
 
     def resolve_key(self, plaintext: str, alias: Optional[str] = None) -> Optional[Dict[str, str]]:
         if not plaintext.startswith("gw_"):

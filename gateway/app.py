@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from gateway.store import BillingConfigurationError, Store
+from gateway.store import BillingConfigurationError, IdempotencyConflict, Store
 from gateway.billing import billing_summary
 
 app = FastAPI(title="LLM Gateway local service slice")
@@ -132,7 +132,7 @@ async def create_admin_session(request: Request):
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
     if identity is None:
         return admin_error(401, "invalid_credentials", "Invalid login credentials")
-    response = JSONResponse(public_identity(identity))
+    response = JSONResponse(public_identity(identity), headers={"Cache-Control": "no-store"})
     response.set_cookie("gateway_admin_session", identity["token"], max_age=28800,
                         path="/admin/v1", httponly=True, samesite="strict",
                         secure=settings()["admin_cookie_secure"] == "1")
@@ -186,6 +186,60 @@ async def admin_usage_summary(request: Request, currency: str = "", account_id: 
         return admin_error(503, "gateway_unavailable", "Billing store unavailable")
     return {key: summary[key] for key in ("currency", "confirmed_amount",
                                           "pending_attempt_count", "buckets")}
+
+
+@app.get("/admin/v1/keys")
+async def admin_keys(request: Request):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    try:
+        keys = await run_in_threadpool(store.list_account_keys, identity["account_id"])
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Key store unavailable")
+    return {"data": keys, "next_cursor": None}
+
+
+@app.post("/admin/v1/keys")
+async def admin_create_key(request: Request, x_csrf_token: str = Header(default=""),
+                           idempotency_key: str = Header(default="")):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    if not secrets.compare_digest(x_csrf_token, identity["csrf_token"]):
+        return admin_error(403, "invalid_csrf", "Invalid CSRF token")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return admin_error(400, "invalid_request", "Invalid JSON")
+    if not isinstance(body, dict) or set(body) != {"name", "allowed_models"}:
+        return admin_error(400, "invalid_request", "Invalid Key request")
+    name, aliases = body["name"], body["allowed_models"]
+    if (not isinstance(name, str) or not name or len(name) > 200 or
+            not isinstance(aliases, list) or not aliases or len(aliases) > 100 or
+            any(not isinstance(alias, str) or not alias for alias in aliases) or
+            len(set(aliases)) != len(aliases)):
+        return admin_error(400, "invalid_request", "Invalid Key request")
+    try:
+        created = await run_in_threadpool(store.create_account_key, identity["account_id"],
+                                          name, aliases, idempotency_key)
+    except PermissionError:
+        return admin_error(403, "forbidden", "Model outside account authorization")
+    except IdempotencyConflict:
+        return admin_error(409, "idempotency_conflict", "Idempotency-Key reused with different request")
+    except ValueError:
+        return admin_error(400, "invalid_request", "Invalid Key request")
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Key store unavailable")
+    created["account_id"] = identity["account_id"]
+    return JSONResponse(status_code=200 if created["replayed"] else 201, content=created,
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin/v1/requests")

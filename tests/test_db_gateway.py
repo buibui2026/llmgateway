@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -160,11 +161,12 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         first_tenant = self.store.create_tenant("billing-first")
         first_account = self.store.create_account(first_tenant, "first")
         first_key = self.store.create_key(first_account, "first", ["coding-main"])
-        self.store.create_admin_user(first_account, "first-user", "first-password-test-only")
+        first_password = secrets.token_urlsafe(24)
+        self.store.create_admin_user(first_account, "first-user", first_password)
         second_tenant = self.store.create_tenant("billing-second")
         second_account = self.store.create_account(second_tenant, "second")
         second_key = self.store.create_key(second_account, "second", ["coding-main"])
-        self.store.create_admin_user(second_account, "second-user", "second-password-test-only")
+        self.store.create_admin_user(second_account, "second-user", secrets.token_urlsafe(24))
         body = {"model": "coding-main", "messages": [{"role": "user", "content": "hello"}]}
         first_call = await self.client.post("/v1/chat/completions", json=body,
                                             headers={"Authorization": f"Bearer {first_key['key']}"})
@@ -179,16 +181,16 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
                                            headers={"Authorization": f"Bearer {first_key['key']}"})
         self.assertEqual(denied_key.status_code, 401)
         wrong_login = await self.client.post("/admin/v1/session", json={
-            "username": "first-user", "password": "wrong-password"})
+            "username": "first-user", "password": secrets.token_urlsafe(24)})
         self.assertEqual(wrong_login.status_code, 401)
         login = await self.client.post("/admin/v1/session", json={
-            "username": "first-user", "password": "first-password-test-only"})
+            "username": "first-user", "password": first_password})
         self.assertEqual(login.status_code, 200)
         self.assertEqual(login.json()["account_id"], first_account)
         self.assertIn("httponly", login.headers["set-cookie"].lower())
         with Session(self.store.engine) as session:
             credential = session.get(AdminCredential, first_account)
-            self.assertNotEqual(credential.password_hash, "first-password-test-only")
+            self.assertNotEqual(credential.password_hash, first_password)
             saved_session = session.query(AdminSession).filter_by(account_id=first_account).one()
             self.assertNotIn(saved_session.id, login.headers["set-cookie"])
         csrf = login.json()["csrf_token"]
@@ -218,6 +220,35 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         other = await self.client.get(
             f"/admin/v1/requests/{second_call.headers['x-request-id']}")
         self.assertEqual(other.status_code, 404)
+        key_body = {"name": "issued-by-session", "allowed_models": ["coding-main"]}
+        key_headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "test-creation-seed-0001"}
+        self.assertEqual((await self.client.post("/admin/v1/keys", json=key_body,
+                                                 headers={"Idempotency-Key": key_headers["Idempotency-Key"]})).status_code, 403)
+        forbidden_alias = await self.client.post("/admin/v1/keys", json={
+            "name": "forbidden", "allowed_models": ["coding-other"]}, headers={
+            **key_headers, "Idempotency-Key": "test-creation-seed-0002"})
+        self.assertEqual(forbidden_alias.status_code, 403)
+        issued = await self.client.post("/admin/v1/keys", json=key_body, headers=key_headers)
+        self.assertEqual(issued.status_code, 201)
+        self.assertTrue(issued.json()["key"].startswith("gw_"))
+        replay = await self.client.post("/admin/v1/keys", json=key_body, headers=key_headers)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["id"], issued.json()["id"])
+        self.assertNotIn("key", replay.json())
+        conflict = await self.client.post("/admin/v1/keys", json={
+            "name": "changed", "allowed_models": ["coding-main"]}, headers=key_headers)
+        self.assertEqual(conflict.status_code, 409)
+        listed = await self.client.get("/admin/v1/keys")
+        self.assertEqual({key["id"] for key in listed.json()["data"]},
+                         {first_key["id"], issued.json()["id"]})
+        self.assertTrue(all("key" not in key for key in listed.json()["data"]))
+        issued_call = await self.client.post("/v1/chat/completions", json=body,
+                                             headers={"Authorization": f"Bearer {issued.json()['key']}"})
+        self.assertEqual(issued_call.status_code, 200)
+        updated = await self.client.get("/admin/v1/usage/summary?currency=CNY")
+        self.assertEqual(updated.json()["confirmed_amount"], "0.000180000000")
+        self.assertEqual({bucket["group_key"] for bucket in updated.json()["buckets"]},
+                         {first_key["id"], issued.json()["id"]})
         self.assertEqual((await self.client.delete("/admin/v1/session")).status_code, 403)
         self.assertEqual((await self.client.delete("/admin/v1/session", headers={
             "X-CSRF-Token": csrf})).status_code, 204)

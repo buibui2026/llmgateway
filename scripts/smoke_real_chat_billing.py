@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -27,15 +28,27 @@ def read_credential(path):
     return ""
 
 
-async def call_gateway(key, prompt):
+async def call_gateway(password, prompt):
     from gateway.app import app
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://gateway", timeout=120) as client:
-        return await client.post("/v1/chat/completions",
-                                 headers={"Authorization": f"Bearer {key}"},
-                                 json={"model": "coding-main", "messages": [
-                                     {"role": "user", "content": prompt}], "max_tokens": 16})
+        login = await client.post("/admin/v1/session", json={
+            "username": "smoke-user", "password": password})
+        if login.status_code != 200:
+            raise SystemExit("Management login failed")
+        issued = await client.post("/admin/v1/keys", json={
+            "name": "smoke-issued", "allowed_models": ["coding-main"]}, headers={
+            "X-CSRF-Token": login.json()["csrf_token"],
+            "Idempotency-Key": secrets.token_urlsafe(24)})
+        if issued.status_code != 201:
+            raise SystemExit("Management Key creation failed")
+        response = await client.post("/v1/chat/completions",
+                                     headers={"Authorization": f"Bearer {issued.json()['key']}"},
+                                     json={"model": "coding-main", "messages": [
+                                         {"role": "user", "content": prompt}], "max_tokens": 16})
+        summary = await client.get("/admin/v1/usage/summary?currency=CNY")
+        return response, summary, issued.json()["id"]
 
 
 def main():
@@ -60,6 +73,7 @@ def main():
             "GATEWAY_BILLING_PRICE_VERSION": "smoke_account",
             "GATEWAY_PROVIDER_PRICE_VERSION": "smoke_provider",
             "GATEWAY_BILLING_CURRENCY": "CNY",
+            "GATEWAY_ADMIN_COOKIE_SECURE": "0",
             "GATEWAY_UPSTREAM_URL": "https://api.deepseek.com/chat/completions",
             "GATEWAY_UPSTREAM_MODEL": "deepseek-flash",
             "GATEWAY_UPSTREAM_EXTRA_BODY": '{"thinking":{"type":"disabled"}}',
@@ -75,8 +89,10 @@ def main():
         store.create_alias("coding-main")
         tenant = store.create_tenant("smoke")
         account = store.create_account(tenant, "smoke")
-        key = store.create_key(account, "smoke", ["coding-main"])
-        response = asyncio.run(call_gateway(key["key"], prompt))
+        store.create_key(account, "bootstrap", ["coding-main"])
+        password = secrets.token_urlsafe(32)
+        store.create_admin_user(account, "smoke-user", password)
+        response, summary, issued_key_id = asyncio.run(call_gateway(password, prompt))
         with Session(store.engine) as session:
             attempt = session.query(AttemptFact).filter_by(
                 request_id=response.headers.get("x-request-id")).one_or_none()
@@ -85,11 +101,14 @@ def main():
                       "attempt_status": attempt.status if attempt else None,
                       "usage_status": attempt.usage_status if attempt else None,
                       "event_persisted": event is not None,
-                      "ledger_confirmed": bool(event and event.billable_amount is not None)}
+                      "ledger_confirmed": bool(event and event.billable_amount is not None),
+                      "account_summary_matches": bool(
+                          event and event.key_id == issued_key_id and summary.status_code == 200 and
+                          summary.json()["confirmed_amount"] == event.billable_amount)}
         print(json.dumps(result, sort_keys=True))
         if result != {"http_status": 200, "attempt_status": "completed",
                        "usage_status": "confirmed", "event_persisted": True,
-                       "ledger_confirmed": True}:
+                       "ledger_confirmed": True, "account_summary_matches": True}:
             raise SystemExit(1)
 
 
