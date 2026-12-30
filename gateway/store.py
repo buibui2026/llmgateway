@@ -4,10 +4,10 @@ import hashlib
 import hmac
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, Optional
 
-from sqlalchemy import DateTime, ForeignKey, JSON, Integer, String, UniqueConstraint, create_engine, select
+from sqlalchemy import DateTime, ForeignKey, JSON, Integer, String, UniqueConstraint, create_engine, select, tuple_
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -40,6 +40,24 @@ class Account(Base):
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
+class AdminCredential(Base):
+    __tablename__ = "admin_credentials"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    username: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    role: Mapped[str] = mapped_column(String(24), nullable=False, default="user")
+    password_salt: Mapped[str] = mapped_column(String(32), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AdminSession(Base):
+    __tablename__ = "admin_sessions"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class ModelAlias(Base):
@@ -154,6 +172,75 @@ class Store:
 
     def _digest(self, plaintext: str) -> str:
         return hmac.new(self.pepper, plaintext.encode(), hashlib.sha256).hexdigest()
+
+    def create_admin_user(self, account_id: str, username: str, password: str) -> None:
+        if not username or len(username) > 200 or len(password) < 12:
+            raise ValueError("Username and password of at least 12 characters required")
+        salt = secrets.token_bytes(16)
+        digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1).hex()
+        with Session(self.engine) as session, session.begin():
+            account = session.get(Account, account_id)
+            if account is None or account.status != "active":
+                raise ValueError("Active account required")
+            tenant = session.get(Tenant, account.tenant_id)
+            if tenant is None or tenant.status != "active":
+                raise ValueError("Active tenant required")
+            session.add(AdminCredential(account_id=account_id, username=username, role="user",
+                                        password_salt=salt.hex(), password_hash=digest))
+            session.add(AuditEvent(id=new_id("aud"), subject_id=account_id, action="admin.user_created"))
+
+    def login_admin(self, username: str, password: str):
+        if not username or not password:
+            return None
+        with Session(self.engine) as session, session.begin():
+            row = session.execute(select(AdminCredential, Account, Tenant).join(
+                Account, AdminCredential.account_id == Account.id).join(
+                Tenant, Account.tenant_id == Tenant.id).where(
+                AdminCredential.username == username)).first()
+            if row is None:
+                return None
+            credential, account, tenant = row
+            expected = bytes.fromhex(credential.password_hash)
+            actual = hashlib.scrypt(password.encode(), salt=bytes.fromhex(credential.password_salt),
+                                    n=2**14, r=8, p=1)
+            if (not hmac.compare_digest(expected, actual) or account.status != "active"
+                    or tenant.status != "active"):
+                return None
+            token = secrets.token_urlsafe(32)
+            session.add(AdminSession(id=hashlib.sha256(token.encode()).hexdigest(),
+                                     account_id=account.id, expires_at=utcnow() + timedelta(hours=8)))
+            session.add(AuditEvent(id=new_id("aud"), subject_id=account.id, action="admin.login"))
+            return {"token": token, "tenant_id": tenant.id, "account_id": account.id,
+                    "role": credential.role, "csrf_token": self.csrf_token(token)}
+
+    def csrf_token(self, token: str) -> str:
+        return hmac.new(self.pepper, ("admin-csrf:" + token).encode(), hashlib.sha256).hexdigest()
+
+    def resolve_admin_session(self, token: str):
+        if not token:
+            return None
+        with Session(self.engine) as session:
+            row = session.execute(select(AdminSession, AdminCredential, Account, Tenant).join(
+                AdminCredential, AdminSession.account_id == AdminCredential.account_id).join(
+                Account, AdminSession.account_id == Account.id).join(
+                Tenant, Account.tenant_id == Tenant.id).where(
+                AdminSession.id == hashlib.sha256(token.encode()).hexdigest())).first()
+            if row is None:
+                return None
+            saved, credential, account, tenant = row
+            expiry = saved.expires_at
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= utcnow() or account.status != "active" or tenant.status != "active":
+                return None
+            return {"tenant_id": tenant.id, "account_id": account.id,
+                    "role": credential.role, "csrf_token": self.csrf_token(token)}
+
+    def logout_admin(self, token: str) -> None:
+        with Session(self.engine) as session, session.begin():
+            saved = session.get(AdminSession, hashlib.sha256(token.encode()).hexdigest())
+            if saved is not None:
+                session.delete(saved)
 
     def create_tenant(self, name: str) -> str:
         tenant_id = new_id("ten")
@@ -345,3 +432,41 @@ class Store:
                      "account_id": row.account_id, "key_id": row.key_id,
                      "model_alias": row.model_alias, "status": row.status}
                     for row in session.scalars(query.order_by(RequestFact.created_at, RequestFact.id))]
+
+    def get_account_request(self, tenant_id: str, account_id: str, request_id: str):
+        with Session(self.engine) as session:
+            request = session.scalar(select(RequestFact).where(
+                RequestFact.id == request_id, RequestFact.tenant_id == tenant_id,
+                RequestFact.account_id == account_id))
+            if request is None:
+                return None
+            attempts = []
+            for attempt in session.scalars(select(AttemptFact).where(
+                    AttemptFact.request_id == request_id).order_by(AttemptFact.created_at, AttemptFact.id)):
+                event = session.scalar(select(UsageEvent).where(UsageEvent.attempt_id == attempt.id))
+                attempts.append({"attempt_id": attempt.id, "status": attempt.status,
+                                 "usage_status": event.usage_status if event else attempt.usage_status,
+                                 "usage": event.usage if event else None,
+                                 "billable_amount": event.billable_amount if event else None,
+                                 "currency": event.currency if event else request.currency,
+                                 "price_version": event.price_version if event else request.price_version})
+            return {"request_id": request.id, "key_id": request.key_id,
+                    "model_alias": request.model_alias, "status": request.status,
+                    "created_at": request.created_at.isoformat(), "attempts": attempts}
+
+    def list_account_request_ids(self, tenant_id: str, account_id: str, limit: int,
+                                 cursor: Optional[str] = None):
+        with Session(self.engine) as session:
+            query = select(RequestFact.id).where(
+                RequestFact.tenant_id == tenant_id, RequestFact.account_id == account_id)
+            if cursor:
+                boundary = session.scalar(select(RequestFact).where(
+                    RequestFact.id == cursor, RequestFact.tenant_id == tenant_id,
+                    RequestFact.account_id == account_id))
+                if boundary is None:
+                    raise ValueError("Invalid request cursor")
+                query = query.where(tuple_(RequestFact.created_at, RequestFact.id) <
+                                    tuple_(boundary.created_at, boundary.id))
+            ids = list(session.scalars(query.order_by(
+                RequestFact.created_at.desc(), RequestFact.id.desc()).limit(limit + 1)))
+            return ids[:limit], ids[limit - 1] if len(ids) > limit else None

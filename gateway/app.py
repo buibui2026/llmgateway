@@ -1,12 +1,9 @@
-"""Minimal Chat gateway for D2 OpenCode integration.
-
-This prototype covers one virtual key, one model alias, and Chat Completions.
-It is intentionally local-only until tenant identity and durable accounting exist.
-"""
+"""Local Chat gateway with database-backed identity, billing, and account views."""
 
 import asyncio
 import json
 import os
+import re
 import secrets
 import uuid
 from collections import deque
@@ -16,12 +13,13 @@ from typing import Any, Dict
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from gateway.store import BillingConfigurationError, Store
+from gateway.billing import billing_summary
 
-app = FastAPI(title="LLM Gateway D2 prototype")
+app = FastAPI(title="LLM Gateway local service slice")
 events = deque(maxlen=100)
 
 
@@ -38,6 +36,7 @@ def settings() -> Dict[str, str]:
         "billing_price_version": os.getenv("GATEWAY_BILLING_PRICE_VERSION", ""),
         "provider_price_version": os.getenv("GATEWAY_PROVIDER_PRICE_VERSION", ""),
         "billing_currency": os.getenv("GATEWAY_BILLING_CURRENCY", ""),
+        "admin_cookie_secure": os.getenv("GATEWAY_ADMIN_COOKIE_SECURE", "1"),
     }
 
 
@@ -77,6 +76,155 @@ async def authorize(authorization: str, cfg: Dict[str, str], alias: str = ""):
 @app.get("/health")
 async def health() -> Dict[str, str]:
     return {"status": "ok"}
+
+
+def admin_error(status: int, code: str, message: str):
+    request_id = f"req_{uuid.uuid4().hex}"
+    return JSONResponse(status_code=status, content={"error": {
+        "code": code, "message": message, "request_id": request_id, "details": []}},
+        headers={"X-Request-ID": request_id})
+
+
+def admin_store():
+    cfg = settings()
+    if not cfg["database_url"]:
+        return None
+    try:
+        return get_store(cfg["database_url"], cfg["key_pepper"])
+    except (SQLAlchemyError, ValueError):
+        return None
+
+
+async def admin_identity(request: Request, store: Store):
+    token = request.cookies.get("gateway_admin_session", "")
+    try:
+        identity = await run_in_threadpool(store.resolve_admin_session, token)
+    except SQLAlchemyError:
+        return None, admin_error(503, "gateway_unavailable", "Management session unavailable")
+    if identity is None:
+        return None, admin_error(401, "invalid_session", "Management login required")
+    return identity, None
+
+
+def public_identity(identity):
+    return {"tenant_id": identity["tenant_id"], "account_id": identity["account_id"],
+            "role": identity["role"], "csrf_token": identity["csrf_token"]}
+
+
+@app.post("/admin/v1/session")
+async def create_admin_session(request: Request):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return admin_error(400, "invalid_request", "Invalid JSON")
+    if not isinstance(body, dict):
+        return admin_error(400, "invalid_request", "Invalid login request")
+    username, password = body.get("username"), body.get("password")
+    if (not isinstance(username, str) or not isinstance(password, str)
+            or len(username) > 200 or len(password) > 1024):
+        return admin_error(400, "invalid_request", "Invalid login request")
+    try:
+        identity = await run_in_threadpool(store.login_admin, username, password)
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    if identity is None:
+        return admin_error(401, "invalid_credentials", "Invalid login credentials")
+    response = JSONResponse(public_identity(identity))
+    response.set_cookie("gateway_admin_session", identity["token"], max_age=28800,
+                        path="/admin/v1", httponly=True, samesite="strict",
+                        secure=settings()["admin_cookie_secure"] == "1")
+    return response
+
+
+@app.get("/admin/v1/session")
+async def read_admin_session(request: Request):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    return error or public_identity(identity)
+
+
+@app.delete("/admin/v1/session")
+async def delete_admin_session(request: Request, x_csrf_token: str = Header(default="")):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    if not secrets.compare_digest(x_csrf_token, identity["csrf_token"]):
+        return admin_error(403, "invalid_csrf", "Invalid CSRF token")
+    try:
+        await run_in_threadpool(store.logout_admin, request.cookies["gateway_admin_session"])
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    response = Response(status_code=204)
+    response.delete_cookie("gateway_admin_session", path="/admin/v1")
+    return response
+
+
+@app.get("/admin/v1/usage/summary")
+async def admin_usage_summary(request: Request, currency: str = "", account_id: str = ""):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        return admin_error(400, "invalid_request", "Three-letter currency required")
+    if account_id and account_id != identity["account_id"]:
+        return admin_error(403, "forbidden", "Account is outside session scope")
+    try:
+        summary = await run_in_threadpool(billing_summary, store, identity["tenant_id"],
+                                          identity["account_id"], currency)
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Billing store unavailable")
+    return {key: summary[key] for key in ("currency", "confirmed_amount",
+                                          "pending_attempt_count", "buckets")}
+
+
+@app.get("/admin/v1/requests")
+async def admin_requests(request: Request, limit: int = 20, cursor: str = ""):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    if not 1 <= limit <= 100:
+        return admin_error(400, "invalid_request", "limit must be 1 to 100")
+    try:
+        ids, next_cursor = await run_in_threadpool(store.list_account_request_ids,
+                                                   identity["tenant_id"], identity["account_id"],
+                                                   limit, cursor or None)
+        rows = [await run_in_threadpool(store.get_account_request, identity["tenant_id"],
+                                        identity["account_id"], request_id) for request_id in ids]
+    except ValueError:
+        return admin_error(400, "invalid_request", "Invalid request cursor")
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Request store unavailable")
+    return {"data": rows, "next_cursor": next_cursor}
+
+
+@app.get("/admin/v1/requests/{request_id}")
+async def admin_request_detail(request: Request, request_id: str):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    try:
+        row = await run_in_threadpool(store.get_account_request, identity["tenant_id"],
+                                      identity["account_id"], request_id)
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Request store unavailable")
+    return row if row is not None else admin_error(404, "not_found", "Request not found")
 
 
 @app.get("/v1/models")

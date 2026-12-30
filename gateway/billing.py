@@ -213,6 +213,18 @@ def billing_summary(store: Store, tenant_id: str, account_id: str, currency: str
         pending = session.scalar(select(func.count()).select_from(UsageEvent).where(
             UsageEvent.tenant_id == tenant_id, UsageEvent.account_id == account_id,
             UsageEvent.currency == currency, UsageEvent.usage_status == "pending")) or 0
+        usage_by_key = {}
+        snapshots = session.scalars(select(UsageEvent).where(
+            UsageEvent.tenant_id == tenant_id, UsageEvent.account_id == account_id,
+            UsageEvent.currency == currency, UsageEvent.usage_status == "confirmed"))
+        for event in snapshots:
+            counts = usage_by_key.setdefault(event.key_id, {unit: 0 for unit in UNITS})
+            for unit in UNITS:
+                counts[unit] += event.usage[unit]
+        buckets = [{"group_key": key, **usage_by_key.get(key, {unit: 0 for unit in UNITS}),
+                    "confirmed_amount": amount_string(totals.get(key, ZERO))}
+                   for key in sorted(set(totals) | set(usage_by_key))]
         return {"currency": currency, "confirmed_amount": amount_string(sum(totals.values(), ZERO)),
                 "pending_attempt_count": pending,
-                "by_key": {key: amount_string(value) for key, value in totals.items()}}
+                "by_key": {key: amount_string(value) for key, value in totals.items()},
+                "buckets": buckets}

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version
-from gateway.store import AttemptFact, LedgerEntry, Store, UsageEvent
+from gateway.store import AdminCredential, AdminSession, AttemptFact, LedgerEntry, Store, UsageEvent
 from tests.test_d2_gateway import FakeUpstream
 from http.server import ThreadingHTTPServer
 
@@ -32,14 +32,15 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
             "GATEWAY_DATABASE_URL", "GATEWAY_KEY_PEPPER", "GATEWAY_UPSTREAM_URL",
             "GATEWAY_UPSTREAM_MODEL", "DEEPSEEK_API_KEY", "GATEWAY_UPSTREAM_EXTRA_BODY",
             "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
-            "GATEWAY_BILLING_CURRENCY")}
+            "GATEWAY_BILLING_CURRENCY", "GATEWAY_ADMIN_COOKIE_SECURE")}
         os.environ.update({"GATEWAY_DATABASE_URL": cls.database_url, "GATEWAY_KEY_PEPPER": "p" * 32,
                            "GATEWAY_UPSTREAM_URL": f"http://127.0.0.1:{cls.server.server_port}/chat/completions",
                            "GATEWAY_UPSTREAM_MODEL": "mock-model", "DEEPSEEK_API_KEY": "test-only-key",
                            "GATEWAY_UPSTREAM_EXTRA_BODY": "{}",
                            "GATEWAY_BILLING_PRICE_VERSION": "test_account_v1",
                            "GATEWAY_PROVIDER_PRICE_VERSION": "test_provider_v1",
-                           "GATEWAY_BILLING_CURRENCY": "CNY"})
+                           "GATEWAY_BILLING_CURRENCY": "CNY",
+                           "GATEWAY_ADMIN_COOKIE_SECURE": "0"})
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        check=True, capture_output=True, cwd=Path(__file__).resolve().parents[1])
         cls.store = Store(cls.database_url, "p" * 32)
@@ -154,6 +155,73 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
             os.environ["GATEWAY_BILLING_PRICE_VERSION"] = "test_account_v1"
         self.assertEqual(blocked.status_code, 503)
         self.assertEqual(len(FakeUpstream.bodies), before)
+
+    async def test_admin_session_billing_and_tenant_scope(self):
+        first_tenant = self.store.create_tenant("billing-first")
+        first_account = self.store.create_account(first_tenant, "first")
+        first_key = self.store.create_key(first_account, "first", ["coding-main"])
+        self.store.create_admin_user(first_account, "first-user", "first-password-test-only")
+        second_tenant = self.store.create_tenant("billing-second")
+        second_account = self.store.create_account(second_tenant, "second")
+        second_key = self.store.create_key(second_account, "second", ["coding-main"])
+        self.store.create_admin_user(second_account, "second-user", "second-password-test-only")
+        body = {"model": "coding-main", "messages": [{"role": "user", "content": "hello"}]}
+        first_call = await self.client.post("/v1/chat/completions", json=body,
+                                            headers={"Authorization": f"Bearer {first_key['key']}"})
+        first_call_again = await self.client.post("/v1/chat/completions", json=body,
+                                                  headers={"Authorization": f"Bearer {first_key['key']}"})
+        second_call = await self.client.post("/v1/chat/completions", json=body,
+                                             headers={"Authorization": f"Bearer {second_key['key']}"})
+        self.assertEqual(first_call.status_code, 200)
+        self.assertEqual(first_call_again.status_code, 200)
+        self.assertEqual(second_call.status_code, 200)
+        denied_key = await self.client.get("/admin/v1/usage/summary?currency=CNY",
+                                           headers={"Authorization": f"Bearer {first_key['key']}"})
+        self.assertEqual(denied_key.status_code, 401)
+        wrong_login = await self.client.post("/admin/v1/session", json={
+            "username": "first-user", "password": "wrong-password"})
+        self.assertEqual(wrong_login.status_code, 401)
+        login = await self.client.post("/admin/v1/session", json={
+            "username": "first-user", "password": "first-password-test-only"})
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json()["account_id"], first_account)
+        self.assertIn("httponly", login.headers["set-cookie"].lower())
+        with Session(self.store.engine) as session:
+            credential = session.get(AdminCredential, first_account)
+            self.assertNotEqual(credential.password_hash, "first-password-test-only")
+            saved_session = session.query(AdminSession).filter_by(account_id=first_account).one()
+            self.assertNotIn(saved_session.id, login.headers["set-cookie"])
+        csrf = login.json()["csrf_token"]
+        self.assertEqual((await self.client.get("/admin/v1/session")).json()["csrf_token"], csrf)
+        summary = await self.client.get("/admin/v1/usage/summary?currency=CNY")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json()["confirmed_amount"], "0.000120000000")
+        self.assertEqual([bucket["group_key"] for bucket in summary.json()["buckets"]],
+                         [first_key["id"]])
+        denied_scope = await self.client.get(
+            f"/admin/v1/usage/summary?currency=CNY&account_id={second_account}")
+        self.assertEqual(denied_scope.status_code, 403)
+        rows = await self.client.get("/admin/v1/requests")
+        self.assertEqual([row["request_id"] for row in rows.json()["data"]],
+                         [first_call_again.headers["x-request-id"], first_call.headers["x-request-id"]])
+        page = await self.client.get("/admin/v1/requests?limit=1")
+        self.assertEqual(page.json()["data"][0]["request_id"],
+                         first_call_again.headers["x-request-id"])
+        next_page = await self.client.get(f"/admin/v1/requests?limit=1&cursor={page.json()['next_cursor']}")
+        self.assertEqual(next_page.json()["data"][0]["request_id"], first_call.headers["x-request-id"])
+        self.assertIsNone(next_page.json()["next_cursor"])
+        self.assertEqual((await self.client.get(
+            f"/admin/v1/requests?cursor={second_call.headers['x-request-id']}")).status_code, 400)
+        own = await self.client.get(
+            f"/admin/v1/requests/{first_call.headers['x-request-id']}")
+        self.assertEqual(own.json()["attempts"][0]["billable_amount"], "0.000060000000")
+        other = await self.client.get(
+            f"/admin/v1/requests/{second_call.headers['x-request-id']}")
+        self.assertEqual(other.status_code, 404)
+        self.assertEqual((await self.client.delete("/admin/v1/session")).status_code, 403)
+        self.assertEqual((await self.client.delete("/admin/v1/session", headers={
+            "X-CSRF-Token": csrf})).status_code, 204)
+        self.assertEqual((await self.client.get("/admin/v1/usage/summary?currency=CNY")).status_code, 401)
 
 
 if __name__ == "__main__":

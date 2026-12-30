@@ -1,7 +1,7 @@
 [project]
 name = "llmgateway-d2"
 version = "0.1.0"
-description = "Local D2 integration prototype for a future server-hosted LLM gateway"
+description = "Local service slice for a server-hosted LLM gateway"
 requires-python = ">=3.9"
 dependencies = [
     "alembic>=1.13,<2",
