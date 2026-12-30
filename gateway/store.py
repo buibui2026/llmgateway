@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -72,6 +73,26 @@ class ModelAlias(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
 
 
+class ProviderChannel(Base):
+    __tablename__ = "provider_channels"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    provider_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    chat_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    credential_env: Mapped[str] = mapped_column(String(100), nullable=False)
+    extra_body: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
+class ModelRoute(Base):
+    __tablename__ = "model_routes"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    alias_id: Mapped[str] = mapped_column(ForeignKey("model_aliases.id"), nullable=False, unique=True)
+    channel_id: Mapped[str] = mapped_column(ForeignKey("provider_channels.id"), nullable=False)
+    upstream_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    protocol: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_chat")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
 class VirtualKey(Base):
     __tablename__ = "virtual_keys"
     id: Mapped[str] = mapped_column(String(48), primary_key=True)
@@ -109,6 +130,8 @@ class RequestFact(Base):
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
     key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
     model_alias: Mapped[str] = mapped_column(String(100), nullable=False)
+    route_id: Mapped[Optional[str]] = mapped_column(String(48))
+    channel_id: Mapped[Optional[str]] = mapped_column(String(48))
     price_version: Mapped[Optional[str]] = mapped_column(String(100))
     provider_price_version: Mapped[Optional[str]] = mapped_column(String(100))
     currency: Mapped[Optional[str]] = mapped_column(String(3))
@@ -296,8 +319,63 @@ class Store:
         return account_id
 
     def create_alias(self, alias: str) -> None:
+        if not alias or len(alias) > 100:
+            raise ValueError("Invalid alias")
         with Session(self.engine) as session, session.begin():
-            session.add(ModelAlias(id=alias))
+            existing = session.get(ModelAlias, alias)
+            if existing is None:
+                session.add(ModelAlias(id=alias))
+            elif existing.status != "active":
+                raise ValueError("Active alias required")
+
+    def create_channel(self, provider_type: str, chat_url: str, credential_env: str,
+                       extra_body: Optional[dict] = None) -> str:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(chat_url)
+        extra_body = extra_body if extra_body is not None else {}
+        if (not provider_type or len(provider_type) > 48 or len(chat_url) > 500
+                or parsed.scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", credential_env)
+                or not isinstance(extra_body, dict)
+                or set(extra_body) & {"model", "messages", "tools", "stream"}):
+            raise ValueError("Invalid channel configuration")
+        channel_id = new_id("chn")
+        with Session(self.engine) as session, session.begin():
+            session.add(ProviderChannel(id=channel_id, provider_type=provider_type,
+                                        chat_url=chat_url, credential_env=credential_env,
+                                        extra_body=extra_body))
+        return channel_id
+
+    def create_route(self, alias: str, channel_id: str, upstream_model: str) -> str:
+        if not upstream_model or len(upstream_model) > 100:
+            raise ValueError("Invalid upstream model")
+        route_id = new_id("rte")
+        with Session(self.engine) as session, session.begin():
+            model_alias = session.get(ModelAlias, alias)
+            channel = session.get(ProviderChannel, channel_id)
+            if (model_alias is None or model_alias.status != "active" or channel is None
+                    or channel.status != "active"):
+                raise ValueError("Active alias and channel required")
+            session.add(ModelRoute(id=route_id, alias_id=alias, channel_id=channel_id,
+                                   upstream_model=upstream_model))
+        return route_id
+
+    def resolve_route(self, alias: str) -> Optional[dict]:
+        with Session(self.engine) as session:
+            row = session.execute(select(ModelRoute, ProviderChannel).join(
+                ProviderChannel, ModelRoute.channel_id == ProviderChannel.id).join(
+                ModelAlias, ModelRoute.alias_id == ModelAlias.id).where(
+                ModelRoute.alias_id == alias, ModelRoute.status == "active",
+                ModelRoute.protocol == "openai_chat", ProviderChannel.status == "active",
+                ModelAlias.status == "active")).first()
+            if row is None:
+                return None
+            route, channel = row
+            return {"route_id": route.id, "channel_id": channel.id,
+                    "provider_type": channel.provider_type, "url": channel.chat_url,
+                    "credential_env": channel.credential_env, "extra_body": channel.extra_body,
+                    "upstream_model": route.upstream_model}
 
     def publish_price_schedule(self, model_alias: str, upstream_model: str,
                                provider_type: str, pricing_tier: str, currency: str,
@@ -380,6 +458,20 @@ class Store:
             if available != aliases:
                 raise ValueError("Unknown or disabled model alias")
             return self._insert_key(session, account_id, name, aliases, expires_at)
+
+    def grant_key_alias(self, key_id: str, alias: str) -> bool:
+        """Trusted operator action; account self-service cannot expand its own grants."""
+        with Session(self.engine) as session, session.begin():
+            key = session.get(VirtualKey, key_id, with_for_update=True)
+            model_alias = session.get(ModelAlias, alias)
+            if (key is None or key.status != "active" or model_alias is None
+                    or model_alias.status != "active"):
+                raise ValueError("Active Key and alias required")
+            if session.get(KeyGrant, (key_id, alias)) is not None:
+                return False
+            session.add(KeyGrant(key_id=key_id, alias_id=alias))
+            session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.model_granted"))
+            return True
 
     def create_account_key(self, account_id: str, name: str, aliases: Iterable[str],
                            idempotency_key: str):
@@ -470,7 +562,7 @@ class Store:
         with Session(self.engine) as session:
             return list(session.scalars(select(ModelAlias.id).join(
                 KeyGrant, KeyGrant.alias_id == ModelAlias.id).where(
-                KeyGrant.key_id == identity["key_id"], ModelAlias.status == "active")))
+                KeyGrant.key_id == identity["key_id"], ModelAlias.status == "active").order_by(ModelAlias.id)))
 
     def revoke_key(self, key_id: str) -> None:
         with Session(self.engine) as session, session.begin():
@@ -494,7 +586,8 @@ class Store:
                       price_version: Optional[str] = None,
                       provider_price_version: Optional[str] = None,
                       currency: Optional[str] = None, scheduled: bool = False,
-                      at_time: Optional[datetime] = None):
+                      at_time: Optional[datetime] = None, route_id: Optional[str] = None,
+                      provider_type: Optional[str] = None):
         request_id, attempt_id = new_id("req"), new_id("att")
         billing_fields = (price_version, provider_price_version, currency)
         if any(billing_fields) and not all(billing_fields):
@@ -520,16 +613,31 @@ class Store:
                     or (expiry is not None and expiry <= utcnow()) or not granted
                     or account.id != identity["account_id"] or tenant.id != identity["tenant_id"]):
                 raise ValueError("Key or model no longer available")
+            channel_id = None
+            if route_id is not None:
+                active_route = session.execute(select(ModelRoute, ProviderChannel).join(
+                    ProviderChannel, ModelRoute.channel_id == ProviderChannel.id).where(
+                    ModelRoute.id == route_id, ModelRoute.alias_id == alias,
+                    ModelRoute.upstream_model == upstream_model,
+                    ModelRoute.protocol == "openai_chat", ModelRoute.status == "active",
+                    ProviderChannel.status == "active")).first()
+                if active_route is None:
+                    raise ValueError("Route no longer available")
+                channel_id = active_route[1].id
+                if provider_type != active_route[1].provider_type:
+                    raise ValueError("Channel changed")
             schedule = None
             if scheduled:
                 moment = at_time or utcnow()
                 if moment.tzinfo is None:
                     raise BillingConfigurationError("Timezone-aware pricing time required")
-                schedules = list(session.scalars(select(PriceSchedule).where(
-                    PriceSchedule.model_alias == alias,
-                    PriceSchedule.upstream_model == upstream_model,
-                    PriceSchedule.starts_at <= moment,
-                    PriceSchedule.ends_at > moment)))
+                conditions = [PriceSchedule.model_alias == alias,
+                              PriceSchedule.upstream_model == upstream_model,
+                              PriceSchedule.starts_at <= moment,
+                              PriceSchedule.ends_at > moment]
+                if provider_type:
+                    conditions.append(PriceSchedule.provider_type == provider_type)
+                schedules = list(session.scalars(select(PriceSchedule).where(*conditions)))
                 if len(schedules) != 1:
                     raise BillingConfigurationError("Unique active price schedule required")
                 schedule = schedules[0]
@@ -544,7 +652,8 @@ class Store:
                     raise BillingConfigurationError("Billing price configuration unavailable")
             session.add(RequestFact(id=request_id, tenant_id=identity["tenant_id"],
                                     account_id=identity["account_id"], key_id=identity["key_id"],
-                                    model_alias=alias, price_version=price_version,
+                                    model_alias=alias, route_id=route_id, channel_id=channel_id,
+                                    price_version=price_version,
                                     provider_price_version=provider_price_version, currency=currency,
                                     price_schedule_id=schedule.id if schedule else None,
                                     pricing_tier=schedule.pricing_tier if schedule else None))

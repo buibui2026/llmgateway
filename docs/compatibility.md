@@ -11,7 +11,7 @@
 | Messages → Messages | `/v1/messages` | Anthropic Messages | 未执行 | 未执行 | 未执行 | DeepSeek 兼容渠道待真实调用 |
 | Chat → Messages | `/v1/chat/completions` | Anthropic Messages | 未执行 | 未执行 | 未执行 | 桥接需独立验证工具 ID、参数、结果和流事件映射 |
 
-`GET /v1/models` 已在 D2 本地原型验证单别名输出；按租户和 Key 过滤的正式实现仍待 W1/W2 完成。
+`GET /v1/models` 在数据库模式按 Key 授权和活动 Chat 路由列出别名；双假上游路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。这是本地合成测试，不构成第二个真实供应商的兼容性通过证据。
 
 ## 应用矩阵
 

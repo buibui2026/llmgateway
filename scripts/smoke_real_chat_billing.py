@@ -87,6 +87,10 @@ def main():
         create_price_version(store, "smoke_account", "CNY", rates)
         create_price_version(store, "smoke_provider", "CNY", rates)
         store.create_alias("coding-main")
+        channel_id = store.create_channel(
+            "deepseek", "https://api.deepseek.com/chat/completions",
+            "DEEPSEEK_API_KEY", {"thinking": {"type": "disabled"}})
+        store.create_route("coding-main", channel_id, "deepseek-flash")
         tenant = store.create_tenant("smoke")
         account = store.create_account(tenant, "smoke")
         store.create_key(account, "bootstrap", ["coding-main"])

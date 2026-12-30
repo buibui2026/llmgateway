@@ -13,6 +13,7 @@ from gateway.app import app, events
 
 class FakeUpstream(BaseHTTPRequestHandler):
     bodies = []
+    calls = []
     omit_usage = False
 
     def log_message(self, *_args):
@@ -22,6 +23,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
         length = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(length))
         self.bodies.append(body)
+        self.calls.append({"path": self.path, "authorization": self.headers.get("Authorization")})
         if body.get("stream"):
             data = (b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
                     b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
@@ -79,6 +81,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway")
         self.headers = {"Authorization": "Bearer test-virtual-key"}
         FakeUpstream.bodies.clear()
+        FakeUpstream.calls.clear()
         events.clear()
 
     async def asyncTearDown(self):

@@ -12,9 +12,9 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 | W3.01 请求事实 | 出站前在数据库保存请求和尝试、价格版本；完成后记录状态和原始 usage。缺失或不完整用量进入 pending；本机恢复命令将超龄 started 尝试收敛为 incomplete/pending，迟到用量可补记 | 持久缓冲、自动后台恢复和人工核对流程 |
 | W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；价格时间窗按模型和请求开始时间选择并固定版本；DeepSeek CNY 成本价及元旦时段在隔离 PostgreSQL 复算通过 | 持久化业务库价格发布、供应方对账和冲正管理流程 |
 | W3.04 消费汇总 | 内部函数和账户会话 API 按币种、Key 汇总账本；账户范围内查询请求列表和明细 | 时间及模型筛选、导出、管理员跨账户视图与前端 |
-| W2 Chat 路线 | D2 代码可在数据库模式鉴权并保存请求事实，保留 Chat 文本、SSE 和工具往返 | Responses、Messages、Chat → Messages 桥接及完整协议回归 |
+| W2 Chat 路线 | 数据库模式由别名选择 OpenAI Chat 渠道、真实模型、地址及凭证环境变量；双假上游验证路由、授权和请求事实；保留 Chat 文本、SSE 和工具往返 | 能力匹配、多候选优先级、Responses、Messages、Chat → Messages 桥接及真实新增供应商验证 |
 
-数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)和[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；另已在本机 PostgreSQL 16 临时容器完成迁移及账务路径检查。
+数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)、[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)和[`0007 渠道路由`](../migrations/versions/0007_channels_routes.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；已在本机 PostgreSQL 16 临时容器完成 0007 迁移、账务路径检查，`alembic check` 无待迁移变更。
 
 账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。数据库模式设置三个价格变量后，Chat 调用从上游 usage 自动生成事件；缺失数量或所需价类时不计金额，保留待核对。未设置价格变量时，仍只保存原始 usage，不生成账本事件。真实价格和渠道时间规则未核实前，不应启用真实调用计费。
 
@@ -33,12 +33,28 @@ uv run python scripts/bootstrap_db.py --tenant demo --account developer --output
 
 `bootstrap_db.py` 是一次性本地初始化工具，在数据库里创建一个租户、账户、别名和 Key，并将虚拟 Key 只写入权限为 0600 的 `.env.db`。它不覆盖已有文件。启动网关时再加载 `.env.db`，并按[D2 说明](d2-local.md)提供本机供应方凭证文件：
 
+数据库模式还会为初始别名创建 DeepSeek Chat 渠道和单条路由。旧数据库升级到 0007 后，需要用下述接入命令为已有别名补建路由；否则该别名不会出现在模型列表，也不能推理。运行中的数据库模式不再从 `GATEWAY_UPSTREAM_URL`、`GATEWAY_UPSTREAM_MODEL` 选择路由。
+
 ```sh
 set -a; source .env.pepper; source .env.db
 uv run python scripts/run_local_gateway.py --credential-file /path/to/local/deepseek.env
 ```
 
 OpenCode 在 `d2/` 目录运行，可沿用 [`d2/opencode.jsonc`](../d2/opencode.jsonc)。切换到 PostgreSQL 时应先执行同一 Alembic 迁移，再初始化数据。当前启动脚本固定监听本机回环地址，服务器部署入口、TLS、配置发布、Redis 限流和运维探针尚未完成。
+
+### 接入另一个 Chat 模型
+
+先对照供应商文档确认它支持 OpenAI Chat Completions，准备上游 URL、真实模型 ID、凭证的**环境变量名**和该模型的价格版本。以下命令仅写渠道、别名和路由，不读取或保存凭证值；同一命令也可为升级前已有的无路由别名补路由：
+
+```sh
+uv run python scripts/add_chat_model.py --alias another-chat \
+  --provider example --chat-url https://example.invalid/v1/chat/completions \
+  --upstream-model provider-model --credential-env OTHER_PROVIDER_API_KEY
+```
+
+在网关服务进程环境中设置 `OTHER_PROVIDER_API_KEY`，再由受信任的数据库操作者运行 `uv run python scripts/grant_chat_model.py --key-id key_... --alias another-chat`，把别名授给目标 Key。`--key-id` 可从账户的 Key 列表取得；不要传虚拟 Key 明文。当前账户自助签发只能继承账户已有授权。启用真实计费前按渠道发布并核对该模型的价格版本；DeepSeek 的分时日历只用于 DeepSeek。每个别名目前只支持一条活动 Chat 路由，未实现跨协议适配、自动备用渠道或管理界面发布。新增供应商应跑文本、SSE、工具和账务用例，再登记兼容性证据。
+
+只接入其他渠道时，可直接在服务进程环境中设置它的凭证变量，然后运行 `uv run python scripts/run_local_gateway.py`；数据库模式不要求 DeepSeek 凭证文件。多模型真实计价应使用 `GATEWAY_PRICE_SCHEDULE_MODE=1`，给每个别名、真实模型及供应方发布对应时间窗；静态的三个全局价格变量仅用于单价本地验证，不适合作为多模型售价。价格缺失会在出站前返回 503。
 
 账户登录由本机操作者创建。先在仓库外准备仅自己可读的密码文件，再用 `bootstrap_db.py` 输出的 account ID 运行：
 

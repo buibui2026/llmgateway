@@ -34,6 +34,9 @@ def main():
     create_price_version(store, customer, "CNY", rates)
     create_price_version(store, provider, "CNY", rates)
     store.create_alias(alias)
+    channel = store.create_channel("test-provider", "https://example.test/chat/completions",
+                                   "TEST_PROVIDER_KEY")
+    route = store.create_route(alias, channel, "mock-model")
     tenant = store.create_tenant("postgres-smoke")
     account = store.create_account(tenant, "postgres-smoke")
     store.create_key(account, "bootstrap", [alias])
@@ -49,9 +52,11 @@ def main():
         moment - timedelta(minutes=5), moment + timedelta(minutes=5),
         customer, provider, "postgres-smoke-source")
     request_id, attempt_id = store.start_attempt(
-        store.resolve_key(issued["key"]), alias, "mock-model", scheduled=True)
+        store.resolve_key(issued["key"]), alias, "mock-model", scheduled=True,
+        route_id=route, provider_type="test-provider")
     with Session(store.engine) as session:
-        assert session.get(RequestFact, request_id).price_schedule_id == schedule_id
+        request = session.get(RequestFact, request_id)
+        assert request.price_schedule_id == schedule_id and request.route_id == route
     with Session(store.engine) as session, session.begin():
         session.get(AttemptFact, attempt_id).created_at = utcnow() - timedelta(minutes=10)
     assert store.recover_abandoned_attempts() == [attempt_id]
@@ -67,6 +72,9 @@ def main():
     assert summary["pending_attempt_count"] == 0
     real_alias = "pg_deepseek_" + suffix
     store.create_alias(real_alias)
+    real_channel = store.create_channel("deepseek", "https://api.deepseek.com/chat/completions",
+                                        "DEEPSEEK_API_KEY")
+    real_route = store.create_route(real_alias, real_channel, "deepseek-flash")
     real_tenant = store.create_tenant("price-calendar-smoke")
     real_account = store.create_account(real_tenant, "price-calendar-smoke")
     real_key = store.create_key(real_account, "price-calendar-smoke", [real_alias])
@@ -98,7 +106,7 @@ def main():
                             "5.020000000000")):
         request_id, attempt_id = store.start_attempt(
             store.resolve_key(real_key["key"]), real_alias, "deepseek-flash",
-            scheduled=True, at_time=when)
+            scheduled=True, at_time=when, route_id=real_route, provider_type="deepseek")
         store.finish_attempt(request_id, attempt_id, "completed", sample_usage)
         with Session(store.engine) as session:
             event = session.get(UsageEvent, f"usage_{attempt_id}")

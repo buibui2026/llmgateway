@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version
-from gateway.store import (AdminCredential, AdminSession, AttemptFact, LedgerEntry,
+from gateway.store import (AdminCredential, AdminSession, AttemptFact, LedgerEntry, ModelRoute,
                            RequestFact, Store, UsageEvent, utcnow)
 from tests.test_d2_gateway import FakeUpstream
 from http.server import ThreadingHTTPServer
@@ -34,12 +34,14 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         cls.previous = {name: os.environ.get(name) for name in (
             "GATEWAY_DATABASE_URL", "GATEWAY_KEY_PEPPER", "GATEWAY_UPSTREAM_URL",
             "GATEWAY_UPSTREAM_MODEL", "DEEPSEEK_API_KEY", "GATEWAY_UPSTREAM_EXTRA_BODY",
+            "SECOND_PROVIDER_KEY",
             "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
             "GATEWAY_BILLING_CURRENCY", "GATEWAY_ADMIN_COOKIE_SECURE",
             "GATEWAY_PRICE_SCHEDULE_MODE")}
         os.environ.update({"GATEWAY_DATABASE_URL": cls.database_url, "GATEWAY_KEY_PEPPER": "p" * 32,
                            "GATEWAY_UPSTREAM_URL": f"http://127.0.0.1:{cls.server.server_port}/chat/completions",
                            "GATEWAY_UPSTREAM_MODEL": "mock-model", "DEEPSEEK_API_KEY": "test-only-key",
+                           "SECOND_PROVIDER_KEY": "second-test-key",
                            "GATEWAY_UPSTREAM_EXTRA_BODY": "{}",
                            "GATEWAY_BILLING_PRICE_VERSION": "test_account_v1",
                            "GATEWAY_PROVIDER_PRICE_VERSION": "test_provider_v1",
@@ -54,6 +56,14 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         create_price_version(cls.store, "test_provider_v1", "CNY", rates)
         cls.store.create_alias("coding-main")
         cls.store.create_alias("coding-other")
+        main_channel = cls.store.create_channel(
+            "mock-a", f"http://127.0.0.1:{cls.server.server_port}/a/chat/completions",
+            "DEEPSEEK_API_KEY")
+        other_channel = cls.store.create_channel(
+            "mock-b", f"http://127.0.0.1:{cls.server.server_port}/b/chat/completions",
+            "SECOND_PROVIDER_KEY", {"provider_hint": "b"})
+        cls.main_route = cls.store.create_route("coding-main", main_channel, "mock-model")
+        cls.other_route = cls.store.create_route("coding-other", other_channel, "mock-other")
         cls.tenant = cls.store.create_tenant("A")
         cls.account = cls.store.create_account(cls.tenant, "dev")
         cls.key = cls.store.create_key(cls.account, "laptop", ["coding-main"])
@@ -75,6 +85,7 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway")
         FakeUpstream.bodies.clear()
+        FakeUpstream.calls.clear()
         FakeUpstream.omit_usage = False
 
     async def asyncTearDown(self):
@@ -96,6 +107,8 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["request_id"] for r in rows], [ok.headers["x-request-id"]])
         with Session(self.store.engine) as session:
             attempt = session.query(AttemptFact).filter_by(request_id=rows[0]["request_id"]).one()
+            request = session.get(RequestFact, rows[0]["request_id"])
+            self.assertEqual(request.route_id, self.main_route)
             self.assertEqual(attempt.usage_status, "confirmed")
             self.assertEqual(attempt.usage["total_tokens"], 15)
             self.assertIsNotNone(session.get(UsageEvent, f"usage_{attempt.id}"))
@@ -120,6 +133,60 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.store.revoke_key(self.key["id"])
         self.assertEqual((await self.client.get("/v1/models", headers=headers)).status_code, 401)
 
+    async def test_two_aliases_select_distinct_channels(self):
+        key = self.store.create_key(self.account, "both-models", ["coding-main"])
+        headers = {"Authorization": f"Bearer {key['key']}"}
+        denied = await self.client.post("/v1/chat/completions", headers=headers, json={
+            "model": "coding-other", "messages": [{"role": "user", "content": "hello"}]})
+        self.assertEqual(denied.status_code, 403)
+        self.assertFalse(FakeUpstream.calls)
+        self.assertTrue(self.store.grant_key_alias(key["id"], "coding-other"))
+        self.assertFalse(self.store.grant_key_alias(key["id"], "coding-other"))
+        models = await self.client.get("/v1/models", headers=headers)
+        self.assertEqual([item["id"] for item in models.json()["data"]],
+                         ["coding-main", "coding-other"])
+        for alias in ("coding-main", "coding-other"):
+            response = await self.client.post("/v1/chat/completions", headers=headers, json={
+                "model": alias, "messages": [{"role": "user", "content": "hello"}]})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["model"], alias)
+        self.assertEqual([body["model"] for body in FakeUpstream.bodies],
+                         ["mock-model", "mock-other"])
+        self.assertEqual([call["path"] for call in FakeUpstream.calls],
+                         ["/a/chat/completions", "/b/chat/completions"])
+        self.assertEqual([call["authorization"] for call in FakeUpstream.calls],
+                         ["Bearer test-only-key", "Bearer second-test-key"])
+        self.assertEqual(FakeUpstream.bodies[1]["provider_hint"], "b")
+        with Session(self.store.engine) as session:
+            requests = list(session.scalars(select(RequestFact).where(RequestFact.key_id == key["id"])))
+            self.assertEqual({r.route_id for r in requests}, {self.main_route, self.other_route})
+
+    async def test_other_provider_requires_own_price_schedule(self):
+        now = utcnow()
+        self.store.publish_price_schedule(
+            "coding-other", "mock-other", "incorrect-provider", "test-tier", "CNY",
+            now - timedelta(minutes=1), now + timedelta(minutes=1),
+            "test_account_v1", "test_provider_v1", "test-source")
+        key = self.store.create_key(self.account, "other-priced", ["coding-other"])
+        saved = {name: os.environ.get(name) for name in (
+            "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
+            "GATEWAY_BILLING_CURRENCY", "GATEWAY_PRICE_SCHEDULE_MODE")}
+        os.environ.update({"GATEWAY_PRICE_SCHEDULE_MODE": "1",
+                           "GATEWAY_BILLING_PRICE_VERSION": "",
+                           "GATEWAY_PROVIDER_PRICE_VERSION": "", "GATEWAY_BILLING_CURRENCY": ""})
+        try:
+            response = await self.client.post("/v1/chat/completions", json={
+                "model": "coding-other", "messages": [{"role": "user", "content": "hello"}]},
+                headers={"Authorization": f"Bearer {key['key']}"})
+            self.assertEqual(response.status_code, 503)
+            self.assertFalse(FakeUpstream.calls)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
     async def test_stream_usage_is_persisted(self):
         key = self.store.create_key(self.account, "stream", ["coding-main"])
         response = await self.client.post("/v1/chat/completions",
@@ -140,7 +207,7 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_published_schedule_is_selected_before_upstream(self):
         now = utcnow()
         schedule_id = self.store.publish_price_schedule(
-            "coding-main", "mock-model", "deepseek", "test_offpeak", "CNY",
+            "coding-main", "mock-model", "mock-a", "test_offpeak", "CNY",
             now - timedelta(minutes=1), now + timedelta(minutes=1),
             "test_account_v1", "test_provider_v1", "test-source")
         key = self.store.create_key(self.account, "scheduled", ["coding-main"])
@@ -156,13 +223,16 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
                 "model": "coding-main", "messages": [{"role": "user", "content": "hello"}]},
                 headers={"Authorization": f"Bearer {key['key']}"})
             before = len(FakeUpstream.bodies)
-            os.environ["GATEWAY_UPSTREAM_MODEL"] = "unpriced-model"
+            with Session(self.store.engine) as session, session.begin():
+                session.get(ModelRoute, self.main_route).upstream_model = "unpriced-model"
             blocked = await self.client.post("/v1/chat/completions", json={
                 "model": "coding-main", "messages": [{"role": "user", "content": "hello"}]},
                 headers={"Authorization": f"Bearer {key['key']}"})
             self.assertEqual(blocked.status_code, 503)
             self.assertEqual(len(FakeUpstream.bodies), before)
         finally:
+            with Session(self.store.engine) as session, session.begin():
+                session.get(ModelRoute, self.main_route).upstream_model = "mock-model"
             for name, value in saved.items():
                 if value is None:
                     os.environ.pop(name, None)

@@ -292,10 +292,11 @@ async def models(authorization: str = Header(default="")) -> Dict[str, Any]:
         supplied = authorization.removeprefix("Bearer ")
         try:
             aliases = await run_in_threadpool(store.allowed_models, supplied)
+            aliases = [alias for alias in aliases if await run_in_threadpool(store.resolve_route, alias)]
         except SQLAlchemyError:
             raise HTTPException(status_code=503, detail="Identity store unavailable")
     return {"object": "list", "data": [{"id": alias, "object": "model", "created": 0,
-                                          "owned_by": "gateway"} for alias in aliases if alias == cfg["alias"]]}
+                                          "owned_by": "gateway"} for alias in aliases]}
 
 
 @app.get("/_prototype/requests")
@@ -311,38 +312,57 @@ async def recent_requests(authorization: str = Header(default="")) -> Dict[str, 
 async def chat(request: Request, authorization: str = Header(default="")):
     cfg = settings()
     store, identity = await authorize(authorization, cfg)
-    if not cfg["upstream_key"]:
-        raise HTTPException(status_code=503, detail="Upstream credential is not configured")
     try:
         body = await request.json()
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON")
-    if not isinstance(body, dict) or body.get("model") != cfg["alias"]:
+    if not isinstance(body, dict) or not isinstance(body.get("model"), str):
         raise HTTPException(status_code=404, detail="Unknown model alias")
+    alias = body["model"]
     if store is not None:
-        await authorize(authorization, cfg, cfg["alias"])
+        await authorize(authorization, cfg, alias)
+        try:
+            route = await run_in_threadpool(store.resolve_route, alias)
+        except SQLAlchemyError:
+            raise HTTPException(status_code=503, detail="Route store unavailable")
+        if route is None:
+            raise HTTPException(status_code=404, detail="Unknown model alias")
+        upstream_key = os.getenv(route["credential_env"], "")
+        upstream_url = route["url"]
+        upstream_model = route["upstream_model"]
+        extra_body = route["extra_body"]
+    else:
+        if alias != cfg["alias"]:
+            raise HTTPException(status_code=404, detail="Unknown model alias")
+        route = None
+        upstream_key = cfg["upstream_key"]
+        upstream_url = cfg["upstream_url"]
+        upstream_model = cfg["upstream_model"]
+        try:
+            extra_body = json.loads(cfg["upstream_extra_body"])
+        except ValueError:
+            raise HTTPException(status_code=503, detail="Invalid upstream channel configuration")
+    if not upstream_key:
+        raise HTTPException(status_code=503, detail="Upstream credential is not configured")
     if not isinstance(body.get("messages"), list) or not body["messages"]:
         raise HTTPException(status_code=400, detail="messages must be a nonempty array")
 
     streamed = body.get("stream") is True
     upstream_body = dict(body)
-    upstream_body["model"] = cfg["upstream_model"]
-    try:
-        extra_body = json.loads(cfg["upstream_extra_body"])
-        if not isinstance(extra_body, dict) or set(extra_body) & {"model", "messages", "tools", "stream"}:
-            raise ValueError("Invalid upstream extra body")
-        upstream_body.update(extra_body)
-    except ValueError:
+    upstream_body["model"] = upstream_model
+    if not isinstance(extra_body, dict) or set(extra_body) & {"model", "messages", "tools", "stream"}:
         raise HTTPException(status_code=503, detail="Invalid upstream channel configuration")
+    upstream_body.update(extra_body)
     if store is None:
         request_id = f"req_{uuid.uuid4().hex}"
         attempt_id = f"att_{uuid.uuid4().hex}"
     else:
         try:
             request_id, attempt_id = await run_in_threadpool(
-                store.start_attempt, identity, cfg["alias"], cfg["upstream_model"],
+                store.start_attempt, identity, alias, upstream_model,
                 cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
-                cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1")
+                cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1",
+                None, route["route_id"], route["provider_type"])
         except BillingConfigurationError:
             raise HTTPException(status_code=503, detail="Billing configuration unavailable")
         except ValueError:
@@ -352,7 +372,7 @@ async def chat(request: Request, authorization: str = Header(default="")):
     tool_result_ids = [item["tool_call_id"] for item in body["messages"]
                        if isinstance(item, dict) and isinstance(item.get("tool_call_id"), str)]
     record = {"request_id": request_id, "attempt_id": attempt_id,
-              "alias": cfg["alias"], "upstream_model": cfg["upstream_model"],
+              "alias": alias, "upstream_model": upstream_model,
               "stream": streamed, "status": "started", "usage_status": "pending", "usage": None,
               "tool_call_ids": [], "tool_result_ids": tool_result_ids}
     events.append(record)
@@ -362,10 +382,10 @@ async def chat(request: Request, authorization: str = Header(default="")):
             await run_in_threadpool(store.finish_attempt, request_id, attempt_id,
                                     record["status"], record["usage"])
 
-    headers = {"Authorization": f"Bearer {cfg['upstream_key']}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {upstream_key}", "Content-Type": "application/json"}
     client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15), trust_env=True)
     try:
-        upstream = await client.send(client.build_request("POST", cfg["upstream_url"],
+        upstream = await client.send(client.build_request("POST", upstream_url,
                                                            headers=headers, json=upstream_body), stream=True)
     except httpx.HTTPError:
         record["status"] = "upstream_connection_error"
@@ -438,7 +458,7 @@ async def chat(request: Request, authorization: str = Header(default="")):
                 if isinstance(call_id, str) and call_id not in record["tool_call_ids"]:
                     record["tool_call_ids"].append(call_id)
         record["status"] = "completed"
-        result["model"] = cfg["alias"]
+        result["model"] = alias
         return JSONResponse(content=result, headers=response_headers)
     except (ValueError, httpx.HTTPError):
         record["status"] = "invalid_upstream_response"
