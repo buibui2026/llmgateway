@@ -292,7 +292,7 @@ async def models(authorization: str = Header(default="")) -> Dict[str, Any]:
         supplied = authorization.removeprefix("Bearer ")
         try:
             aliases = await run_in_threadpool(store.allowed_models, supplied)
-            aliases = [alias for alias in aliases if await run_in_threadpool(store.resolve_route, alias)]
+            aliases = [alias for alias in aliases if await run_in_threadpool(store.resolve_route, alias, None)]
         except SQLAlchemyError:
             raise HTTPException(status_code=503, detail="Identity store unavailable")
     return {"object": "list", "data": [{"id": alias, "object": "model", "created": 0,
@@ -322,7 +322,7 @@ async def chat(request: Request, authorization: str = Header(default="")):
     if store is not None:
         await authorize(authorization, cfg, alias)
         try:
-            route = await run_in_threadpool(store.resolve_route, alias)
+            route = await run_in_threadpool(store.resolve_route, alias, None)
         except SQLAlchemyError:
             raise HTTPException(status_code=503, detail="Route store unavailable")
         if route is None:
@@ -346,6 +346,9 @@ async def chat(request: Request, authorization: str = Header(default="")):
         raise HTTPException(status_code=503, detail="Upstream credential is not configured")
     if not isinstance(body.get("messages"), list) or not body["messages"]:
         raise HTTPException(status_code=400, detail="messages must be a nonempty array")
+    if route is not None and route["protocol"] == "anthropic_messages":
+        from gateway.bridge import proxy_chat_to_messages
+        return await proxy_chat_to_messages(store, identity, cfg, route, alias, body)
 
     streamed = body.get("stream") is True
     upstream_body = dict(body)
@@ -382,7 +385,11 @@ async def chat(request: Request, authorization: str = Header(default="")):
             await run_in_threadpool(store.finish_attempt, request_id, attempt_id,
                                     record["status"], record["usage"])
 
-    headers = {"Authorization": f"Bearer {upstream_key}", "Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json"}
+    if route is not None and route["auth_mode"] == "x-api-key":
+        headers["x-api-key"] = upstream_key
+    else:
+        headers["Authorization"] = f"Bearer {upstream_key}"
     client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15), trust_env=True)
     try:
         upstream = await client.send(client.build_request("POST", upstream_url,
@@ -465,6 +472,186 @@ async def chat(request: Request, authorization: str = Header(default="")):
         return JSONResponse(status_code=502,
                             content={"error": {"message": "Invalid upstream response", "type": "upstream_error"}},
                             headers=response_headers)
+    finally:
+        await upstream.aclose()
+        await client.aclose()
+        await persist()
+
+
+def messages_error(status: int, error_type: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={
+        "type": "error", "error": {"type": error_type, "message": message}},
+        headers={"X-Request-ID": f"req_{uuid.uuid4().hex}"})
+
+
+@app.post("/v1/messages")
+async def messages(request: Request, authorization: str = Header(default=""),
+                   x_api_key: str = Header(default="", alias="x-api-key"),
+                   anthropic_version: str = Header(default="", alias="anthropic-version")):
+    if authorization and x_api_key:
+        return messages_error(400, "invalid_request_error", "Use one gateway credential header")
+    cfg = settings()
+    if not cfg["database_url"]:
+        return messages_error(503, "api_error", "Messages route is not configured")
+    credential = authorization or (f"Bearer {x_api_key}" if x_api_key else "")
+    try:
+        store, identity = await authorize(credential, cfg)
+    except HTTPException as exc:
+        return messages_error(exc.status_code,
+                              "api_error" if exc.status_code >= 500 else "authentication_error",
+                              "Identity store unavailable" if exc.status_code >= 500
+                              else "Invalid gateway credential")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return messages_error(400, "invalid_request_error", "Invalid JSON")
+    if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"]:
+        return messages_error(400, "invalid_request_error", "model is required")
+    alias = body["model"]
+    try:
+        _, _ = await authorize(credential, cfg, alias)
+        route = await run_in_threadpool(store.resolve_route, alias, "anthropic_messages")
+    except HTTPException as exc:
+        return messages_error(exc.status_code, "permission_error", "Model not allowed")
+    except SQLAlchemyError:
+        return messages_error(503, "api_error", "Route store unavailable")
+    if route is None:
+        return messages_error(404, "not_found_error", "Unknown Messages model alias")
+    if (not isinstance(body.get("messages"), list) or not body["messages"]
+            or any(not isinstance(item, dict) or item.get("role") not in ("user", "assistant")
+                   or not isinstance(item.get("content"), (str, list))
+                   for item in body["messages"])):
+        return messages_error(400, "invalid_request_error", "messages must contain user or assistant content")
+    max_tokens = body.get("max_tokens")
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        return messages_error(400, "invalid_request_error", "max_tokens must be positive")
+    if set(body) & {"tenant_id", "account_id", "route_id", "channel_id", "base_url", "credential"}:
+        return messages_error(400, "invalid_request_error", "Reserved routing field")
+    if anthropic_version and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", anthropic_version):
+        return messages_error(400, "invalid_request_error", "Invalid anthropic-version")
+    extra_body = route["extra_body"]
+    if not isinstance(extra_body, dict) or set(extra_body) & set(body):
+        return messages_error(503, "api_error", "Invalid channel configuration")
+    upstream_key = os.getenv(route["credential_env"], "")
+    if not upstream_key:
+        return messages_error(503, "api_error", "Upstream credential is not configured")
+    upstream_body = {**body, **extra_body, "model": route["upstream_model"]}
+    try:
+        request_id, attempt_id = await run_in_threadpool(
+            store.start_attempt, identity, alias, route["upstream_model"],
+            cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
+            cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1",
+            None, route["route_id"], route["provider_type"], "anthropic_messages")
+    except BillingConfigurationError:
+        return messages_error(503, "api_error", "Billing configuration unavailable")
+    except ValueError:
+        return messages_error(401, "authentication_error", "Key or route no longer available")
+    except SQLAlchemyError:
+        return messages_error(503, "api_error", "Request store unavailable")
+    result_headers = {"X-Request-ID": request_id}
+    record = {"request_id": request_id, "attempt_id": attempt_id, "alias": alias,
+              "upstream_model": route["upstream_model"], "stream": body.get("stream") is True,
+              "status": "started", "usage": None, "usage_status": "pending"}
+    events.append(record)
+
+    async def persist():
+        await run_in_threadpool(store.finish_attempt, request_id, attempt_id,
+                                record["status"], record["usage"])
+
+    headers = {"Content-Type": "application/json",
+               "anthropic-version": anthropic_version or "2023-06-01"}
+    if route["auth_mode"] == "x-api-key":
+        headers["x-api-key"] = upstream_key
+    else:
+        headers["Authorization"] = f"Bearer {upstream_key}"
+    client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15), trust_env=True)
+    try:
+        upstream = await client.send(client.build_request(
+            "POST", route["url"], headers=headers, json=upstream_body), stream=True)
+    except httpx.HTTPError:
+        record["status"] = "upstream_connection_error"
+        await client.aclose()
+        await persist()
+        return JSONResponse(status_code=502, content={"type": "error", "error": {
+            "type": "api_error", "message": "Upstream connection failed"}}, headers=result_headers)
+    if upstream.status_code >= 400:
+        record["status"] = f"upstream_http_{upstream.status_code}"
+        await upstream.aclose()
+        await client.aclose()
+        await persist()
+        return JSONResponse(status_code=upstream.status_code, content={"type": "error", "error": {
+            "type": "api_error", "message": "Upstream rejected request"}}, headers=result_headers)
+
+    if body.get("stream") is True:
+        async def chunks():
+            pending = b""
+            initial_usage = {}
+            final_usage = None
+            started = stopped = failed = False
+            try:
+                async for chunk in upstream.aiter_bytes():
+                    pending = (pending + chunk).replace(b"\r\n", b"\n")
+                    if len(pending) > 1024 * 1024:
+                        raise ValueError("Oversized SSE frame")
+                    while b"\n\n" in pending:
+                        frame, pending = pending.split(b"\n\n", 1)
+                        data_lines = [line[5:].lstrip() for line in frame.split(b"\n")
+                                      if line.startswith(b"data:")]
+                        if data_lines:
+                            try:
+                                event = json.loads(b"\n".join(data_lines))
+                            except ValueError:
+                                event = None
+                            if isinstance(event, dict):
+                                kind = event.get("type")
+                                if kind == "message_start" and isinstance(event.get("message"), dict):
+                                    started = True
+                                    initial_usage = event["message"].get("usage") or {}
+                                    event["message"]["model"] = alias
+                                    frame = b"\n".join(line for line in frame.split(b"\n")
+                                                       if not line.startswith(b"data:"))
+                                    frame += b"\ndata: " + json.dumps(event, separators=(",", ":")).encode()
+                                elif kind == "message_delta" and isinstance(event.get("usage"), dict):
+                                    final_usage = event["usage"]
+                                elif kind == "message_stop":
+                                    stopped = True
+                                elif kind == "error" or "error" in event:
+                                    failed = True
+                        yield frame + b"\n\n"
+                if started and stopped and not failed:
+                    if final_usage is not None:
+                        record["usage"] = {**initial_usage, **final_usage}
+                        record["usage_status"] = "confirmed"
+                    record["status"] = "completed"
+                else:
+                    record["status"] = "incomplete"
+            except (httpx.HTTPError, ValueError):
+                record["status"] = "incomplete"
+            except (GeneratorExit, asyncio.CancelledError):
+                record["status"] = "incomplete"
+                raise
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+                await persist()
+
+        return StreamingResponse(chunks(), media_type="text/event-stream", headers=result_headers)
+
+    try:
+        payload = await upstream.aread()
+        result = json.loads(payload)
+        if (not isinstance(result, dict) or result.get("type") != "message"
+                or not isinstance(result.get("content"), list)):
+            raise ValueError("Unexpected Messages response")
+        record["usage"] = result.get("usage")
+        record["usage_status"] = "confirmed" if record["usage"] is not None else "pending"
+        record["status"] = "completed"
+        result["model"] = alias
+        return JSONResponse(content=result, headers=result_headers)
+    except (ValueError, httpx.HTTPError):
+        record["status"] = "invalid_upstream_response"
+        return JSONResponse(status_code=502, content={"type": "error", "error": {
+            "type": "api_error", "message": "Invalid upstream response"}}, headers=result_headers)
     finally:
         await upstream.aclose()
         await client.aclose()

@@ -11,11 +11,23 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from gateway.billing import apply_usage_event, billing_summary, create_price_version, normalize_chat_usage
+from gateway.billing import (apply_usage_event, billing_summary, create_price_version,
+                             normalize_chat_usage, normalize_messages_usage)
 from gateway.store import LedgerEntry, Store
 
 
 class BillingTests(unittest.TestCase):
+    def test_messages_usage_separates_cache_and_rejects_unsupported_usage(self):
+        raw = {"input_tokens": 10, "cache_read_input_tokens": 2,
+               "cache_creation_input_tokens": 3, "output_tokens": 5}
+        self.assertEqual(normalize_messages_usage(raw), {
+            "input_uncached": 10, "input_cache_read": 2,
+            "input_cache_write": 3, "output": 5})
+        self.assertIsNone(normalize_messages_usage({**raw, "output_tokens": True}))
+        self.assertIsNone(normalize_messages_usage({**raw, "server_tool_use": {"web_search_requests": 1}}))
+        self.assertIsNone(normalize_messages_usage({**raw, "cache_creation": {
+            "ephemeral_1h_input_tokens": 3}}))
+
     def test_chat_usage_cache_categories_are_exclusive(self):
         raw = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
                "prompt_cache_hit_tokens": 4, "prompt_cache_miss_tokens": 6}

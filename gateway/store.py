@@ -79,6 +79,7 @@ class ProviderChannel(Base):
     provider_type: Mapped[str] = mapped_column(String(48), nullable=False)
     chat_url: Mapped[str] = mapped_column(String(500), nullable=False)
     credential_env: Mapped[str] = mapped_column(String(100), nullable=False)
+    auth_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="bearer")
     extra_body: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
 
@@ -130,6 +131,8 @@ class RequestFact(Base):
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
     key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
     model_alias: Mapped[str] = mapped_column(String(100), nullable=False)
+    entry_protocol: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_chat")
+    upstream_protocol: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_chat")
     route_id: Mapped[Optional[str]] = mapped_column(String(48))
     channel_id: Mapped[Optional[str]] = mapped_column(String(48))
     price_version: Mapped[Optional[str]] = mapped_column(String(100))
@@ -329,7 +332,7 @@ class Store:
                 raise ValueError("Active alias required")
 
     def create_channel(self, provider_type: str, chat_url: str, credential_env: str,
-                       extra_body: Optional[dict] = None) -> str:
+                       extra_body: Optional[dict] = None, auth_mode: str = "bearer") -> str:
         from urllib.parse import urlsplit
         parsed = urlsplit(chat_url)
         extra_body = extra_body if extra_body is not None else {}
@@ -337,6 +340,7 @@ class Store:
                 or parsed.scheme not in ("http", "https") or not parsed.hostname
                 or parsed.username or parsed.password or parsed.query or parsed.fragment
                 or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", credential_env)
+                or auth_mode not in ("bearer", "x-api-key")
                 or not isinstance(extra_body, dict)
                 or set(extra_body) & {"model", "messages", "tools", "stream"}):
             raise ValueError("Invalid channel configuration")
@@ -344,12 +348,14 @@ class Store:
         with Session(self.engine) as session, session.begin():
             session.add(ProviderChannel(id=channel_id, provider_type=provider_type,
                                         chat_url=chat_url, credential_env=credential_env,
-                                        extra_body=extra_body))
+                                        extra_body=extra_body, auth_mode=auth_mode))
         return channel_id
 
-    def create_route(self, alias: str, channel_id: str, upstream_model: str) -> str:
-        if not upstream_model or len(upstream_model) > 100:
-            raise ValueError("Invalid upstream model")
+    def create_route(self, alias: str, channel_id: str, upstream_model: str,
+                     protocol: str = "openai_chat") -> str:
+        if (not upstream_model or len(upstream_model) > 100 or
+                protocol not in ("openai_chat", "anthropic_messages")):
+            raise ValueError("Invalid route configuration")
         route_id = new_id("rte")
         with Session(self.engine) as session, session.begin():
             model_alias = session.get(ModelAlias, alias)
@@ -358,22 +364,24 @@ class Store:
                     or channel.status != "active"):
                 raise ValueError("Active alias and channel required")
             session.add(ModelRoute(id=route_id, alias_id=alias, channel_id=channel_id,
-                                   upstream_model=upstream_model))
+                                   upstream_model=upstream_model, protocol=protocol))
         return route_id
 
-    def resolve_route(self, alias: str) -> Optional[dict]:
+    def resolve_route(self, alias: str, protocol: Optional[str] = "openai_chat") -> Optional[dict]:
         with Session(self.engine) as session:
+            conditions = [ModelRoute.alias_id == alias, ModelRoute.status == "active",
+                          ProviderChannel.status == "active", ModelAlias.status == "active"]
+            if protocol is not None:
+                conditions.append(ModelRoute.protocol == protocol)
             row = session.execute(select(ModelRoute, ProviderChannel).join(
                 ProviderChannel, ModelRoute.channel_id == ProviderChannel.id).join(
-                ModelAlias, ModelRoute.alias_id == ModelAlias.id).where(
-                ModelRoute.alias_id == alias, ModelRoute.status == "active",
-                ModelRoute.protocol == "openai_chat", ProviderChannel.status == "active",
-                ModelAlias.status == "active")).first()
+                ModelAlias, ModelRoute.alias_id == ModelAlias.id).where(*conditions)).first()
             if row is None:
                 return None
             route, channel = row
             return {"route_id": route.id, "channel_id": channel.id,
                     "provider_type": channel.provider_type, "url": channel.chat_url,
+                    "auth_mode": channel.auth_mode, "protocol": route.protocol,
                     "credential_env": channel.credential_env, "extra_body": channel.extra_body,
                     "upstream_model": route.upstream_model}
 
@@ -587,7 +595,15 @@ class Store:
                       provider_price_version: Optional[str] = None,
                       currency: Optional[str] = None, scheduled: bool = False,
                       at_time: Optional[datetime] = None, route_id: Optional[str] = None,
-                      provider_type: Optional[str] = None):
+                      provider_type: Optional[str] = None,
+                      entry_protocol: str = "openai_chat",
+                      upstream_protocol: Optional[str] = None):
+        upstream_protocol = upstream_protocol or entry_protocol
+        if (entry_protocol, upstream_protocol) not in (
+                ("openai_chat", "openai_chat"),
+                ("anthropic_messages", "anthropic_messages"),
+                ("openai_chat", "anthropic_messages")):
+            raise ValueError("Unsupported protocol")
         request_id, attempt_id = new_id("req"), new_id("att")
         billing_fields = (price_version, provider_price_version, currency)
         if any(billing_fields) and not all(billing_fields):
@@ -619,7 +635,7 @@ class Store:
                     ProviderChannel, ModelRoute.channel_id == ProviderChannel.id).where(
                     ModelRoute.id == route_id, ModelRoute.alias_id == alias,
                     ModelRoute.upstream_model == upstream_model,
-                    ModelRoute.protocol == "openai_chat", ModelRoute.status == "active",
+                    ModelRoute.protocol == upstream_protocol, ModelRoute.status == "active",
                     ProviderChannel.status == "active")).first()
                 if active_route is None:
                     raise ValueError("Route no longer available")
@@ -652,7 +668,9 @@ class Store:
                     raise BillingConfigurationError("Billing price configuration unavailable")
             session.add(RequestFact(id=request_id, tenant_id=identity["tenant_id"],
                                     account_id=identity["account_id"], key_id=identity["key_id"],
-                                    model_alias=alias, route_id=route_id, channel_id=channel_id,
+                                    model_alias=alias, entry_protocol=entry_protocol,
+                                    upstream_protocol=upstream_protocol,
+                                    route_id=route_id, channel_id=channel_id,
                                     price_version=price_version,
                                     provider_price_version=provider_price_version, currency=currency,
                                     price_schedule_id=schedule.id if schedule else None,
@@ -677,8 +695,11 @@ class Store:
             attempt.usage = usage
             attempt.usage_status = "confirmed" if usage is not None else "pending"
             if request.price_version:
-                from gateway.billing import _apply_in_session, _fingerprint, normalize_chat_usage, price_usage
-                normalized = normalize_chat_usage(usage)
+                from gateway.billing import (_apply_in_session, _fingerprint,
+                                             normalize_chat_usage, normalize_messages_usage, price_usage)
+                normalized = (normalize_messages_usage(usage)
+                              if request.upstream_protocol == "anthropic_messages"
+                              else normalize_chat_usage(usage))
                 if normalized is not None:
                     try:
                         customer_price = session.get(PriceVersion, request.price_version)

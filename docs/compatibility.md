@@ -8,10 +8,10 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | Chat → Chat | `/v1/chat/completions` | OpenAI Chat | D2 本地通过 | D2 本地通过 | D2 OpenCode 本地通过 | DeepSeek `deepseek-flash`；[D2 记录](d2-local.md)；首版验收待执行 |
 | Responses → Responses | `/v1/responses` | OpenAI Responses | 未执行 | 未执行 | 未执行 | DeepSeek 官方列出该接口，网关尚未实现与实测 |
-| Messages → Messages | `/v1/messages` | Anthropic Messages | 未执行 | 未执行 | 未执行 | DeepSeek 兼容渠道待真实调用 |
-| Chat → Messages | `/v1/chat/completions` | Anthropic Messages | 未执行 | 未执行 | 未执行 | 桥接需独立验证工具 ID、参数、结果和流事件映射 |
+| Messages → Messages | `/v1/messages` | Anthropic Messages | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_messages_gateway.py`](../tests/test_messages_gateway.py)；DeepSeek 兼容渠道待真实调用 |
+| Chat → Messages | `/v1/chat/completions` | Anthropic Messages | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_messages_gateway.py`](../tests/test_messages_gateway.py)；真实应用与渠道待验证 |
 
-`GET /v1/models` 在数据库模式按 Key 授权和活动 Chat 路由列出别名；双假上游路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。这是本地合成测试，不构成第二个真实供应商的兼容性通过证据。
+`GET /v1/models` 在数据库模式按 Key 授权和活动 Chat/Messages 路由列出别名；双假上游 Chat 路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。这些本地合成测试不构成真实供应商的 Messages 兼容性通过证据。
 
 ## 应用矩阵
 

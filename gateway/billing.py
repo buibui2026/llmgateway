@@ -54,6 +54,27 @@ def normalize_chat_usage(raw):
             "input_cache_write": 0, "output": output}
 
 
+def normalize_messages_usage(raw):
+    """Anthropic Messages counters are disjoint, unlike Chat prompt_tokens."""
+    if not isinstance(raw, dict):
+        return None
+    names = ("input_tokens", "cache_read_input_tokens",
+             "cache_creation_input_tokens", "output_tokens")
+    values = [raw.get(names[0]), raw.get(names[1], 0),
+              raw.get(names[2], 0), raw.get(names[3])]
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+           for value in values):
+        return None
+    tool_use = raw.get("server_tool_use")
+    if tool_use is not None and (not isinstance(tool_use, dict) or any(tool_use.values())):
+        return None
+    cache_creation = raw.get("cache_creation")
+    if cache_creation is not None and (not isinstance(cache_creation, dict)
+                                       or any(cache_creation.values())):
+        return None
+    return dict(zip(("input_uncached", "input_cache_read", "input_cache_write", "output"), values))
+
+
 def amount_string(value: Decimal) -> str:
     return format(value.quantize(QUANTUM, rounding=ROUND_HALF_EVEN), ".12f")
 

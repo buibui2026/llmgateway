@@ -113,7 +113,39 @@ def main():
             assert event.billable_amount == expected and event.provider_cost == expected
     assert billing_summary(store, real_tenant, real_account, "CNY")[
         "confirmed_amount"] == "15.060000000000"
-    print("PostgreSQL migration, Key, recovery, replay and CNY holiday pricing: passed")
+    messages_alias = "pg_messages_" + suffix
+    store.create_alias(messages_alias)
+    messages_channel = store.create_channel(
+        "test-provider", "https://example.test/v1/messages", "TEST_PROVIDER_KEY",
+        auth_mode="x-api-key")
+    messages_route = store.create_route(messages_alias, messages_channel, "mock-messages",
+                                        protocol="anthropic_messages")
+    messages_key = store.create_key(account, "messages", [messages_alias])
+    message_request, message_attempt = store.start_attempt(
+        store.resolve_key(messages_key["key"]), messages_alias, "mock-messages",
+        customer, provider, "CNY", route_id=messages_route,
+        provider_type="test-provider", entry_protocol="anthropic_messages")
+    store.finish_attempt(message_request, message_attempt, "completed",
+                         {"input_tokens": 10, "output_tokens": 5})
+    with Session(store.engine) as session:
+        request = session.get(RequestFact, message_request)
+        event = session.get(UsageEvent, f"usage_{message_attempt}")
+        assert request.entry_protocol == "anthropic_messages" and request.route_id == messages_route
+        assert event.billable_amount == "0.000060000000"
+    bridge_request, bridge_attempt = store.start_attempt(
+        store.resolve_key(messages_key["key"]), messages_alias, "mock-messages",
+        customer, provider, "CNY", route_id=messages_route,
+        provider_type="test-provider", entry_protocol="openai_chat",
+        upstream_protocol="anthropic_messages")
+    store.finish_attempt(bridge_request, bridge_attempt, "completed",
+                         {"input_tokens": 10, "output_tokens": 5})
+    with Session(store.engine) as session:
+        request = session.get(RequestFact, bridge_request)
+        event = session.get(UsageEvent, f"usage_{bridge_attempt}")
+        assert request.entry_protocol == "openai_chat"
+        assert request.upstream_protocol == "anthropic_messages"
+        assert event.billable_amount == "0.000060000000"
+    print("PostgreSQL migration, Key, Messages bridge, recovery, replay and CNY pricing: passed")
 
 
 if __name__ == "__main__":
