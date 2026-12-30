@@ -1,0 +1,134 @@
+"""Currency-specific threshold budgets with durable in-flight output reservations."""
+
+import re
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from gateway.billing import price_usage
+from gateway.store import (Account, AuditEvent, BudgetConfigurationError, BudgetExceeded,
+                           BudgetPolicy, BudgetReservation, LedgerEntry, PriceVersion,
+                           Tenant, VirtualKey, new_id, utcnow)
+
+MAX_OUTPUT_TOKENS = 10000000
+
+
+def valid_output_cap(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_OUTPUT_TOKENS
+
+
+def set_budget_policy(store, scope_type: str, scope_id: str, mode: str,
+                      currency=None, limit_amount=None, period=None, tz_name=None):
+    if scope_type not in ("tenant", "account", "key") or mode not in ("limited", "inherit"):
+        raise ValueError("Invalid budget scope or mode")
+    if scope_type == "tenant" and mode != "limited":
+        raise ValueError("Tenant budget must be explicit")
+    if mode == "limited":
+        if (not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
+                or not isinstance(limit_amount, str)
+                or not re.fullmatch(r"\d+(?:\.\d{1,12})?", limit_amount)
+                or period not in ("daily", "monthly") or not isinstance(tz_name, str)):
+            raise ValueError("Invalid limited budget")
+        try:
+            ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Invalid budget timezone")
+        if Decimal(limit_amount) > Decimal("1000000000000"):
+            raise ValueError("Budget limit too large")
+    elif any(value is not None for value in (currency, limit_amount, period, tz_name)):
+        raise ValueError("Inherited budget has no independent limit")
+    model = {"tenant": Tenant, "account": Account, "key": VirtualKey}[scope_type]
+    with Session(store.engine) as session, session.begin():
+        subject = session.get(model, scope_id, with_for_update=True)
+        if subject is None or subject.status != "active":
+            raise ValueError("Active budget subject required")
+        policy = session.scalar(select(BudgetPolicy).where(
+            BudgetPolicy.scope_type == scope_type, BudgetPolicy.scope_id == scope_id).with_for_update())
+        if policy is None:
+            policy = BudgetPolicy(id=new_id("bud"), scope_type=scope_type, scope_id=scope_id,
+                                  mode=mode, currency=currency, limit_amount=limit_amount,
+                                  period=period, timezone=tz_name)
+            session.add(policy)
+        else:
+            policy.mode = mode
+            policy.currency = currency
+            policy.limit_amount = limit_amount
+            policy.period = period
+            policy.timezone = tz_name
+            policy.revision += 1
+            policy.updated_at = utcnow()
+        session.add(AuditEvent(id=new_id("aud"), subject_id=scope_id, action="budget.policy_set"))
+        return policy.id
+
+
+def _window(moment: datetime, period: str, tz_name: str):
+    local = moment.astimezone(ZoneInfo(tz_name))
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "daily":
+        end = start + timedelta(days=1)
+    else:
+        year, month = (start.year + 1, 1) if start.month == 12 else (start.year, start.month + 1)
+        end = start.replace(year=year, month=month, day=1)
+        start = start.replace(day=1)
+    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+
+
+def admit_in_session(session: Session, identity: dict, price_version: str,
+                     currency: str, max_output_tokens: int, moment: datetime):
+    if (not price_version or not currency or not valid_output_cap(max_output_tokens)
+            or moment.tzinfo is None or moment.utcoffset() is None):
+        raise BudgetConfigurationError("Price and bounded output tokens required for budget")
+    # All admissions in one tenant serialize on PostgreSQL before reading ledger and reservations.
+    locked = session.scalar(select(Tenant.id).where(
+        Tenant.id == identity["tenant_id"]).with_for_update())
+    if locked is None:
+        raise BudgetConfigurationError("Tenant unavailable")
+    price = session.get(PriceVersion, price_version)
+    if price is None or price.currency != currency:
+        raise BudgetConfigurationError("Budget price unavailable")
+    try:
+        reserved_amount = Decimal(price_usage({"input_uncached": 0, "input_cache_read": 0,
+                                               "input_cache_write": 0,
+                                               "output": max_output_tokens}, price.rates))
+    except ValueError:
+        raise BudgetConfigurationError("Output price unavailable for budget")
+    scopes = (("tenant", identity["tenant_id"], LedgerEntry.tenant_id,
+               BudgetReservation.tenant_id),
+              ("account", identity["account_id"], LedgerEntry.account_id,
+               BudgetReservation.account_id),
+              ("key", identity["key_id"], LedgerEntry.key_id,
+               BudgetReservation.key_id))
+    for scope_type, scope_id, ledger_column, reservation_column in scopes:
+        policy = session.scalar(select(BudgetPolicy).where(
+            BudgetPolicy.scope_type == scope_type, BudgetPolicy.scope_id == scope_id))
+        if scope_type == "tenant":
+            if policy is None or policy.mode != "limited":
+                raise BudgetConfigurationError("Explicit tenant budget required")
+        if policy is None or policy.mode == "inherit":
+            continue
+        if (policy.mode != "limited" or policy.currency != currency
+                or policy.limit_amount is None or policy.period is None or policy.timezone is None):
+            raise BudgetConfigurationError("Budget currency or policy unavailable")
+        start, end = _window(moment, policy.period, policy.timezone)
+        ledger_rows = session.scalars(select(LedgerEntry.billable_delta).where(
+            ledger_column == scope_id, LedgerEntry.currency == currency,
+            LedgerEntry.created_at >= start, LedgerEntry.created_at < end))
+        spent = sum((Decimal(value) for value in ledger_rows), Decimal(0))
+        held_rows = session.scalars(select(BudgetReservation.reserved_amount).where(
+            reservation_column == scope_id, BudgetReservation.currency == currency,
+            BudgetReservation.released_at.is_(None),
+            BudgetReservation.created_at >= start, BudgetReservation.created_at < end))
+        held = sum((Decimal(value) for value in held_rows), Decimal(0))
+        limit = Decimal(policy.limit_amount)
+        if spent + held >= limit or spent + held + reserved_amount > limit:
+            raise BudgetExceeded(f"{scope_type} budget exceeded")
+    return format(reserved_amount, ".12f")
+
+
+def release_in_session(session: Session, attempt_id: str):
+    reservation = session.get(BudgetReservation, attempt_id, with_for_update=True)
+    if reservation is not None and reservation.released_at is None:
+        reservation.released_at = utcnow()

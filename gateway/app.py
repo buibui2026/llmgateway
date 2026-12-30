@@ -16,8 +16,11 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from gateway.store import BillingConfigurationError, IdempotencyConflict, Store
+from gateway.store import (BillingConfigurationError, BudgetConfigurationError,
+                           BudgetExceeded, IdempotencyConflict, Store)
 from gateway.billing import billing_summary
+from gateway.budget import valid_output_cap
+from gateway.errors import openai_budget_error
 
 app = FastAPI(title="LLM Gateway local service slice")
 events = deque(maxlen=100)
@@ -37,6 +40,7 @@ def settings() -> Dict[str, str]:
         "provider_price_version": os.getenv("GATEWAY_PROVIDER_PRICE_VERSION", ""),
         "billing_currency": os.getenv("GATEWAY_BILLING_CURRENCY", ""),
         "price_schedule_mode": os.getenv("GATEWAY_PRICE_SCHEDULE_MODE", "0"),
+        "budget_mode": os.getenv("GATEWAY_BUDGET_MODE", "0"),
         "admin_cookie_secure": os.getenv("GATEWAY_ADMIN_COOKIE_SECURE", "1"),
     }
 
@@ -358,6 +362,10 @@ async def chat(request: Request, authorization: str = Header(default="")):
     if not isinstance(extra_body, dict) or set(extra_body) & {"model", "messages", "tools", "stream"}:
         raise HTTPException(status_code=503, detail="Invalid upstream channel configuration")
     upstream_body.update(extra_body)
+    budget_enabled = store is not None and cfg["budget_mode"] != "0"
+    output_cap = body.get("max_completion_tokens", body.get("max_tokens"))
+    if budget_enabled and not valid_output_cap(output_cap):
+        raise HTTPException(status_code=400, detail="A bounded output token limit is required")
     if store is None:
         request_id = f"req_{uuid.uuid4().hex}"
         attempt_id = f"att_{uuid.uuid4().hex}"
@@ -367,7 +375,12 @@ async def chat(request: Request, authorization: str = Header(default="")):
                 store.start_attempt, identity, alias, upstream_model,
                 cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
                 cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1",
-                None, route["route_id"], route["provider_type"])
+                None, route["route_id"], route["provider_type"],
+                budget_enabled=budget_enabled, max_output_tokens=output_cap)
+        except BudgetExceeded:
+            return openai_budget_error()
+        except BudgetConfigurationError:
+            raise HTTPException(status_code=503, detail="Budget configuration unavailable")
         except BillingConfigurationError:
             raise HTTPException(status_code=503, detail="Billing configuration unavailable")
         except ValueError:
@@ -480,10 +493,13 @@ async def chat(request: Request, authorization: str = Header(default="")):
         await persist()
 
 
-def messages_error(status: int, error_type: str, message: str) -> JSONResponse:
+def messages_error(status: int, error_type: str, message: str, code: str = "") -> JSONResponse:
+    headers = {"X-Request-ID": f"req_{uuid.uuid4().hex}"}
+    if code:
+        headers["X-Gateway-Error-Code"] = code
     return JSONResponse(status_code=status, content={
         "type": "error", "error": {"type": error_type, "message": message}},
-        headers={"X-Request-ID": f"req_{uuid.uuid4().hex}"})
+        headers=headers)
 
 
 @app.post("/v1/responses")
@@ -551,6 +567,8 @@ async def messages(request: Request, authorization: str = Header(default=""),
     max_tokens = body.get("max_tokens")
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
         return messages_error(400, "invalid_request_error", "max_tokens must be positive")
+    if cfg["budget_mode"] != "0" and not valid_output_cap(max_tokens):
+        return messages_error(400, "invalid_request_error", "max_tokens exceeds budget cap")
     if set(body) & {"tenant_id", "account_id", "route_id", "channel_id", "base_url", "credential"}:
         return messages_error(400, "invalid_request_error", "Reserved routing field")
     if anthropic_version and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", anthropic_version):
@@ -567,7 +585,12 @@ async def messages(request: Request, authorization: str = Header(default=""),
             store.start_attempt, identity, alias, route["upstream_model"],
             cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
             cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1",
-            None, route["route_id"], route["provider_type"], "anthropic_messages")
+            None, route["route_id"], route["provider_type"], "anthropic_messages",
+            budget_enabled=cfg["budget_mode"] != "0", max_output_tokens=max_tokens)
+    except BudgetExceeded:
+        return messages_error(429, "rate_limit_error", "Budget exceeded", "budget_exceeded")
+    except BudgetConfigurationError:
+        return messages_error(503, "api_error", "Budget configuration unavailable")
     except BillingConfigurationError:
         return messages_error(503, "api_error", "Billing configuration unavailable")
     except ValueError:

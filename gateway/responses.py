@@ -10,7 +10,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from gateway.store import BillingConfigurationError
+from gateway.store import BillingConfigurationError, BudgetConfigurationError, BudgetExceeded
+from gateway.budget import valid_output_cap
+from gateway.errors import openai_budget_error
 
 
 class InvalidResponsesInput(ValueError):
@@ -116,6 +118,8 @@ async def proxy_responses(store, identity, cfg, route, alias, body):
         validate_responses_input(body)
     except InvalidResponsesInput as exc:
         return _error(400, str(exc))
+    if cfg["budget_mode"] != "0" and not valid_output_cap(body.get("max_output_tokens")):
+        return _error(400, "A bounded max_output_tokens is required")
     extra = route["extra_body"]
     if not isinstance(extra, dict) or set(extra) & set(body):
         return _error(503, "Invalid channel configuration")
@@ -128,7 +132,13 @@ async def proxy_responses(store, identity, cfg, route, alias, body):
             store.start_attempt, identity, alias, route["upstream_model"],
             cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
             cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1",
-            None, route["route_id"], route["provider_type"], "openai_responses")
+            None, route["route_id"], route["provider_type"], "openai_responses",
+            budget_enabled=cfg["budget_mode"] != "0",
+            max_output_tokens=upstream_body.get("max_output_tokens"))
+    except BudgetExceeded:
+        return openai_budget_error()
+    except BudgetConfigurationError:
+        return _error(503, "Budget configuration unavailable")
     except BillingConfigurationError:
         return _error(503, "Billing configuration unavailable")
     except ValueError:

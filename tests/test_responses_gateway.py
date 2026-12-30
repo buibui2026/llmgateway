@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version, normalize_responses_usage
+from gateway.budget import set_budget_policy
 from gateway.store import AttemptFact, RequestFact, Store, UsageEvent
 
 
@@ -90,7 +91,7 @@ class ResponsesGatewayTests(unittest.IsolatedAsyncioTestCase):
         cls.thread.start()
         names = ("GATEWAY_DATABASE_URL", "GATEWAY_KEY_PEPPER", "RESPONSES_TEST_KEY",
                  "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
-                 "GATEWAY_BILLING_CURRENCY", "GATEWAY_PRICE_SCHEDULE_MODE")
+                 "GATEWAY_BILLING_CURRENCY", "GATEWAY_PRICE_SCHEDULE_MODE", "GATEWAY_BUDGET_MODE")
         cls.previous = {name: os.environ.get(name) for name in names}
         os.environ.update({"GATEWAY_DATABASE_URL": cls.database_url,
                            "GATEWAY_KEY_PEPPER": "r" * 32,
@@ -98,7 +99,7 @@ class ResponsesGatewayTests(unittest.IsolatedAsyncioTestCase):
                            "GATEWAY_BILLING_PRICE_VERSION": "responses_customer",
                            "GATEWAY_PROVIDER_PRICE_VERSION": "responses_provider",
                            "GATEWAY_BILLING_CURRENCY": "CNY",
-                           "GATEWAY_PRICE_SCHEDULE_MODE": "0"})
+                           "GATEWAY_PRICE_SCHEDULE_MODE": "0", "GATEWAY_BUDGET_MODE": "0"})
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        check=True, capture_output=True, cwd=Path(__file__).resolve().parents[1])
         cls.store = Store(cls.database_url, "r" * 32)
@@ -134,6 +135,22 @@ class ResponsesGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.aclose()
+
+    async def test_budget_blocks_responses_before_upstream(self):
+        tenant = self.store.create_tenant("responses-budget")
+        account = self.store.create_account(tenant, "dev")
+        key = self.store.create_key(account, "budget", ["coding-responses"])
+        set_budget_policy(self.store, "tenant", tenant, "limited", "CNY", "0",
+                          "daily", "Asia/Shanghai")
+        os.environ["GATEWAY_BUDGET_MODE"] = "1"
+        try:
+            response = await self.client.post("/v1/responses", headers=self.headers(key),
+                                              json=self.body())
+            self.assertEqual(response.status_code, 429)
+            self.assertEqual(response.json()["error"]["code"], "budget_exceeded")
+            self.assertEqual(FakeResponsesUpstream.calls, [])
+        finally:
+            os.environ["GATEWAY_BUDGET_MODE"] = "0"
 
     def headers(self, key=None):
         return {"Authorization": f"Bearer {(key or self.key)['key']}"}

@@ -30,6 +30,14 @@ class BillingConfigurationError(ValueError):
     pass
 
 
+class BudgetConfigurationError(ValueError):
+    pass
+
+
+class BudgetExceeded(ValueError):
+    pass
+
+
 class IdempotencyConflict(ValueError):
     pass
 
@@ -220,6 +228,33 @@ class LedgerEntry(Base):
     billable_delta: Mapped[str] = mapped_column(String(64), nullable=False)
     provider_cost_delta: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BudgetPolicy(Base):
+    __tablename__ = "budget_policies"
+    __table_args__ = (UniqueConstraint("scope_type", "scope_id", name="uq_budget_policy_scope"),)
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    scope_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    currency: Mapped[Optional[str]] = mapped_column(String(3))
+    limit_amount: Mapped[Optional[str]] = mapped_column(String(64))
+    period: Mapped[Optional[str]] = mapped_column(String(16))
+    timezone: Mapped[Optional[str]] = mapped_column(String(100))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BudgetReservation(Base):
+    __tablename__ = "budget_reservations"
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("attempt_facts.id"), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("virtual_keys.id"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    reserved_amount: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class Store:
@@ -597,7 +632,9 @@ class Store:
                       at_time: Optional[datetime] = None, route_id: Optional[str] = None,
                       provider_type: Optional[str] = None,
                       entry_protocol: str = "openai_chat",
-                      upstream_protocol: Optional[str] = None):
+                      upstream_protocol: Optional[str] = None,
+                      budget_enabled: bool = False,
+                      max_output_tokens: Optional[int] = None):
         upstream_protocol = upstream_protocol or entry_protocol
         if (entry_protocol, upstream_protocol) not in (
                 ("openai_chat", "openai_chat"),
@@ -667,6 +704,13 @@ class Store:
                 if (customer_price is None or provider_price is None or
                         customer_price.currency != currency or provider_price.currency != currency):
                     raise BillingConfigurationError("Billing price configuration unavailable")
+            reserved_amount = None
+            admission_time = at_time or utcnow()
+            if budget_enabled:
+                from gateway.budget import admit_in_session
+                reserved_amount = admit_in_session(
+                    session, identity, price_version, currency, max_output_tokens,
+                    admission_time)
             session.add(RequestFact(id=request_id, tenant_id=identity["tenant_id"],
                                     account_id=identity["account_id"], key_id=identity["key_id"],
                                     model_alias=alias, entry_protocol=entry_protocol,
@@ -679,6 +723,14 @@ class Store:
             session.flush()
             session.add(AttemptFact(id=attempt_id, request_id=request_id,
                                     upstream_model=upstream_model))
+            if reserved_amount is not None:
+                session.flush()
+                session.add(BudgetReservation(attempt_id=attempt_id,
+                                              tenant_id=identity["tenant_id"],
+                                              account_id=identity["account_id"],
+                                              key_id=identity["key_id"], currency=currency,
+                                              reserved_amount=reserved_amount,
+                                              created_at=admission_time))
         return request_id, attempt_id
 
     def finish_attempt(self, request_id: str, attempt_id: str, status: str,
@@ -733,6 +785,8 @@ class Store:
                     event["revision"] = prior.revision + 1
                     fingerprint = _fingerprint(event)
                 _apply_in_session(session, event, fingerprint)
+            from gateway.budget import release_in_session
+            release_in_session(session, attempt_id)
         return True
 
     def recover_abandoned_attempts(self, older_than_seconds: int = 300, limit: int = 100):

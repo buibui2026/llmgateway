@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version
+from gateway.budget import set_budget_policy
 from gateway.bridge import chat_to_messages
 from gateway.store import AttemptFact, RequestFact, Store, UsageEvent
 
@@ -86,7 +87,7 @@ class MessagesGatewayTests(unittest.IsolatedAsyncioTestCase):
         cls.thread.start()
         names = ("GATEWAY_DATABASE_URL", "GATEWAY_KEY_PEPPER", "MESSAGES_TEST_KEY",
                  "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
-                 "GATEWAY_BILLING_CURRENCY", "GATEWAY_PRICE_SCHEDULE_MODE")
+                 "GATEWAY_BILLING_CURRENCY", "GATEWAY_PRICE_SCHEDULE_MODE", "GATEWAY_BUDGET_MODE")
         cls.previous = {name: os.environ.get(name) for name in names}
         os.environ.update({"GATEWAY_DATABASE_URL": cls.database_url,
                            "GATEWAY_KEY_PEPPER": "m" * 32,
@@ -94,7 +95,7 @@ class MessagesGatewayTests(unittest.IsolatedAsyncioTestCase):
                            "GATEWAY_BILLING_PRICE_VERSION": "messages_customer",
                            "GATEWAY_PROVIDER_PRICE_VERSION": "messages_provider",
                            "GATEWAY_BILLING_CURRENCY": "CNY",
-                           "GATEWAY_PRICE_SCHEDULE_MODE": "0"})
+                           "GATEWAY_PRICE_SCHEDULE_MODE": "0", "GATEWAY_BUDGET_MODE": "0"})
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        check=True, capture_output=True, cwd=Path(__file__).resolve().parents[1])
         cls.store = Store(cls.database_url, "m" * 32)
@@ -131,6 +132,27 @@ class MessagesGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.aclose()
+
+    async def test_budget_blocks_messages_and_chat_bridge_before_upstream(self):
+        tenant = self.store.create_tenant("messages-budget")
+        account = self.store.create_account(tenant, "dev")
+        key = self.store.create_key(account, "budget", ["coding-messages"])
+        set_budget_policy(self.store, "tenant", tenant, "limited", "CNY", "0",
+                          "daily", "Asia/Shanghai")
+        os.environ["GATEWAY_BUDGET_MODE"] = "1"
+        try:
+            native = await self.client.post("/v1/messages", headers={
+                "x-api-key": key["key"]}, json=self.payload())
+            bridge = await self.client.post("/v1/chat/completions", headers={
+                "Authorization": f"Bearer {key['key']}"}, json={
+                "model": "coding-messages", "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 10})
+            self.assertEqual((native.status_code, bridge.status_code), (429, 429))
+            self.assertEqual(native.headers["X-Gateway-Error-Code"], "budget_exceeded")
+            self.assertEqual(bridge.json()["error"]["code"], "budget_exceeded")
+            self.assertEqual(FakeMessagesUpstream.calls, [])
+        finally:
+            os.environ["GATEWAY_BUDGET_MODE"] = "0"
 
     def payload(self, content="hello", **extra):
         return {"model": "coding-messages", "messages": [{"role": "user", "content": content}],

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version
+from gateway.budget import set_budget_policy
 from gateway.store import (AdminCredential, AdminSession, AttemptFact, LedgerEntry, ModelRoute,
                            RequestFact, Store, UsageEvent, utcnow)
 from tests.test_d2_gateway import FakeUpstream
@@ -37,7 +38,7 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
             "SECOND_PROVIDER_KEY",
             "GATEWAY_BILLING_PRICE_VERSION", "GATEWAY_PROVIDER_PRICE_VERSION",
             "GATEWAY_BILLING_CURRENCY", "GATEWAY_ADMIN_COOKIE_SECURE",
-            "GATEWAY_PRICE_SCHEDULE_MODE")}
+            "GATEWAY_PRICE_SCHEDULE_MODE", "GATEWAY_BUDGET_MODE")}
         os.environ.update({"GATEWAY_DATABASE_URL": cls.database_url, "GATEWAY_KEY_PEPPER": "p" * 32,
                            "GATEWAY_UPSTREAM_URL": f"http://127.0.0.1:{cls.server.server_port}/chat/completions",
                            "GATEWAY_UPSTREAM_MODEL": "mock-model", "DEEPSEEK_API_KEY": "test-only-key",
@@ -47,7 +48,7 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
                            "GATEWAY_PROVIDER_PRICE_VERSION": "test_provider_v1",
                            "GATEWAY_BILLING_CURRENCY": "CNY",
                            "GATEWAY_ADMIN_COOKIE_SECURE": "0",
-                           "GATEWAY_PRICE_SCHEDULE_MODE": "0"})
+                           "GATEWAY_PRICE_SCHEDULE_MODE": "0", "GATEWAY_BUDGET_MODE": "0"})
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        check=True, capture_output=True, cwd=Path(__file__).resolve().parents[1])
         cls.store = Store(cls.database_url, "p" * 32)
@@ -90,6 +91,29 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.aclose()
+
+    async def test_budget_blocks_chat_before_upstream(self):
+        tenant = self.store.create_tenant("chat-budget")
+        account = self.store.create_account(tenant, "dev")
+        key = self.store.create_key(account, "budget", ["coding-main"])
+        set_budget_policy(self.store, "tenant", tenant, "limited", "CNY", "0",
+                          "daily", "Asia/Shanghai")
+        os.environ["GATEWAY_BUDGET_MODE"] = "1"
+        try:
+            response = await self.client.post("/v1/chat/completions", headers={
+                "Authorization": f"Bearer {key['key']}"}, json={"model": "coding-main",
+                "messages": [{"role": "user", "content": "hello"}], "max_tokens": 10})
+            self.assertEqual(response.status_code, 429)
+            self.assertEqual(response.json()["error"]["code"], "budget_exceeded")
+            self.assertEqual(response.headers["X-Gateway-Error-Code"], "budget_exceeded")
+            self.assertEqual(FakeUpstream.calls, [])
+            missing_cap = await self.client.post("/v1/chat/completions", headers={
+                "Authorization": f"Bearer {key['key']}"}, json={"model": "coding-main",
+                "messages": [{"role": "user", "content": "hello"}]})
+            self.assertEqual(missing_cap.status_code, 400)
+            self.assertEqual(FakeUpstream.calls, [])
+        finally:
+            os.environ["GATEWAY_BUDGET_MODE"] = "0"
 
     async def test_key_grant_and_fact_before_upstream(self):
         body = {"model": "coding-main", "messages": [{"role": "user", "content": "hello"}]}

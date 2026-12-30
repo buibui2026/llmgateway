@@ -12,7 +12,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from gateway.store import BillingConfigurationError
+from gateway.store import BillingConfigurationError, BudgetConfigurationError, BudgetExceeded
+from gateway.budget import valid_output_cap
+from gateway.errors import openai_budget_error
 
 
 class UnsupportedBridge(ValueError):
@@ -259,6 +261,8 @@ async def proxy_chat_to_messages(store, identity, cfg, route, alias, body):
     if not isinstance(extra, dict) or set(extra) & set(upstream_body):
         return _error(503, "Invalid channel configuration")
     upstream_body.update(extra)
+    if cfg["budget_mode"] != "0" and not valid_output_cap(upstream_body.get("max_tokens")):
+        return _error(400, "A bounded output token limit is required")
     credential = os.getenv(route["credential_env"], "")
     if not credential:
         return _error(503, "Upstream credential is not configured")
@@ -267,7 +271,13 @@ async def proxy_chat_to_messages(store, identity, cfg, route, alias, body):
             store.start_attempt, identity, alias, route["upstream_model"],
             cfg["billing_price_version"] or None, cfg["provider_price_version"] or None,
             cfg["billing_currency"] or None, cfg["price_schedule_mode"] == "1",
-            None, route["route_id"], route["provider_type"], "openai_chat", "anthropic_messages")
+            None, route["route_id"], route["provider_type"], "openai_chat", "anthropic_messages",
+            budget_enabled=cfg["budget_mode"] != "0",
+            max_output_tokens=upstream_body.get("max_tokens"))
+    except BudgetExceeded:
+        return openai_budget_error()
+    except BudgetConfigurationError:
+        return _error(503, "Budget configuration unavailable")
     except BillingConfigurationError:
         return _error(503, "Billing configuration unavailable")
     except ValueError:

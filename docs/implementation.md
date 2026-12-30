@@ -11,14 +11,30 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 | W1.03 模型授权 | Key 与模型别名的显式授权，`/v1/models` 按 Key 过滤，未授权模型调用出站前拒绝；账户新 Key 仅能继承本账户已有有效 Key 的模型范围 | 租户层授权、控制台、完整权限审计 |
 | W3.01 请求事实 | 出站前在数据库保存请求和尝试、价格版本；完成后记录状态和原始 usage。缺失或不完整用量进入 pending；本机恢复命令将超龄 started 尝试收敛为 incomplete/pending，迟到用量可补记 | 持久缓冲、自动后台恢复和人工核对流程 |
 | W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；价格时间窗按模型和请求开始时间选择并固定版本；DeepSeek CNY 成本价及元旦时段在隔离 PostgreSQL 复算通过 | 持久化业务库价格发布、供应方对账和冲正管理流程 |
+| W3.03 预算准入 | 可选开启：租户显式日/月限额，账户及 Key 可继承或设独立限额；按账本已入账金额和在途输出预估金额准入，出站前返回 `budget_exceeded`；终态释放占用；PostgreSQL 同租户并发只放行额度允许的请求 | 阈值提醒、自动恢复、受授权管理 API、真实价格及供应商调用验证 |
 | W3.04 消费汇总 | 内部函数和账户会话 API 按币种、Key 汇总账本；账户范围内查询请求列表和明细 | 时间及模型筛选、导出、管理员跨账户视图与前端 |
 | W2 Chat 路线 | 数据库模式由别名选择 OpenAI Chat 渠道、真实模型、地址及凭证环境变量；双假上游验证路由、授权和请求事实；保留 Chat 文本、SSE 和工具往返 | 能力匹配、多候选优先级、Responses、Chat → Messages 桥接及真实新增供应商验证 |
 | W2 Messages 原生及 Chat 桥接 | 数据库模式支持 `/v1/messages` 的 x-api-key/Bearer 虚拟 Key、渠道出站、文本、SSE、工具内容块往返和独立用量归一化；Chat → Messages 的文本、流式及工具两轮映射通过假上游测试 | DeepSeek 等真实 Messages 渠道联调、完整参数矩阵、取消/背压专项验证 |
 | W2 Responses 原生路线 | 数据库模式支持 `/v1/responses` 的 Key 授权、文本、函数调用结果回传、SSE 终态和独立用量归一化；假上游测试通过 | DeepSeek 等真实 Responses 渠道联调、完整参数矩阵和复杂流事件专项验证 |
 
-数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本规则见 [`gateway/billing.py`](../gateway/billing.py)，迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)、[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)、[`0007 渠道路由`](../migrations/versions/0007_channels_routes.py)和[`0008 Messages 协议`](../migrations/versions/0008_messages_protocol.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；已在本机 PostgreSQL 16 临时容器完成 0008 迁移、Messages 原生及桥接账务路径检查，`alembic check` 无待迁移变更。
+数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本与预算规则见 [`gateway/billing.py`](../gateway/billing.py)、[`gateway/budget.py`](../gateway/budget.py)；迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)、[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)、[`0007 渠道路由`](../migrations/versions/0007_channels_routes.py)、[`0008 Messages 协议`](../migrations/versions/0008_messages_protocol.py)及[`0009 预算准入`](../migrations/versions/0009_budget_admission.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；已在本机 PostgreSQL 16 临时容器完成 0009 迁移、三入口账务及预算并发路径检查，`alembic check` 无待迁移变更。
 
 账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。数据库模式设置三个价格变量后，Chat、Messages 和 Responses 调用按各自 usage 结构生成事件；Messages 的普通输入、缓存读、缓存写和输出计数独立，Responses 的普通输入从总输入扣除缓存读写。缺失数量、未支持的服务器工具或缓存写细分、所需价类缺失时不计金额，保留待核对。未设置价格变量时，仍只保存原始 usage，不生成账本事件。真实价格和渠道时间规则未核实前，不应启用真实调用计费。
+
+### 预算准入（W3.03 部分实现）
+
+数据库迁移到 0009 后，受信任的数据库操作者先为每个要启用预算的租户设置明确限额；账户和 Key 未设置独立规则时继承上层。以下示例中的 ID 与金额均为占位值，真实启用前按本租户的价格和预算替换：
+
+```sh
+uv run python scripts/set_budget_policy.py --scope-type tenant --scope-id ten_... \
+  --mode limited --currency CNY --limit 10 --period daily --timezone Asia/Shanghai
+uv run python scripts/set_budget_policy.py --scope-type account --scope-id acc_... \
+  --mode limited --currency CNY --limit 5 --period daily --timezone Asia/Shanghai
+```
+
+`GATEWAY_BUDGET_MODE=1` 启用准入，默认关闭。启用时必须有与预算币种一致的价格版本或有效价格时间窗；Chat 原生和 Responses 客户端需提交正整数输出上限，Messages 必须提交 `max_tokens`，Chat → Messages 可使用桥接默认的 1024 Token 上限。测试实现的最高上限为 1000 万 Token；无上限或超出范围会在出站前返回 400。限额为 `0`、已用额度达到限额，或本次预留将超额时返回 429 和 `budget_exceeded`，供应方调用数为零。日/月边界使用策略的 IANA 时区，已入账金额按账本写入时间归期。终态在同一事务中写账并释放占用；进程异常留下的在途占用需运行 [`recover_attempts.py`](../scripts/recover_attempts.py) 收敛。
+
+预算是阈值控制：输入费用、上游超出输出上限、迟到用量和账本修正可能使最终金额超过限额。当前没有自动阈值提醒、后台恢复和用户侧预算管理 API；手动操作命令只能由受信任的数据库操作者使用。生产启用前还需复核价格日历及异常恢复方案。
 
 ## 本地数据库模式
 
@@ -115,8 +131,8 @@ uv run python scripts/smoke_real_chat_billing.py --credential-file /path/to/loca
 
 2026-12-30 UTC 在本机执行了上述脚本：HTTP 200、尝试 completed、usage confirmed、用量事件已保存、账本已确认，账户查询金额与该请求账本金额一致。调用正文与凭证均未写入仓库；该记录只验证当前 Chat 路线的本地完整路径，不代表 PostgreSQL、真实价格正确性或服务器部署验收。
 
-同日使用 PostgreSQL 16 临时 Docker 容器及独立的 `llmgateway_test` 数据库运行 [`smoke_postgres.py`](../scripts/smoke_postgres.py)：Alembic 升级、账户会话、Key 签发、价格时间窗、异常恢复、迟到用量补记和重放均通过；按当前 DeepSeek CNY 公开价与元旦假期，用合成 Token 快照复算高峰 ¥10.04、空闲 ¥5.02，账户合计 ¥15.06。另通过本地审核文件发布 33 个短期窗口，重跑后仍为 33 个。`alembic check` 无待迁移变更。该脚本要求 `GATEWAY_DATABASE_URL` 指向名称以 `_test` 结尾的 PostgreSQL 专用库；会插入测试数据，不能指向业务库。联调容器在验证后删除。
+同日使用 PostgreSQL 16 临时 Docker 容器及独立的 `llmgateway_test` 数据库运行 [`smoke_postgres.py`](../scripts/smoke_postgres.py)：Alembic 升级、账户会话、Key 签发、价格时间窗、异常恢复、迟到用量补记和重放均通过；按当前 DeepSeek CNY 公开价与元旦假期，用合成 Token 快照复算高峰 ¥10.04、空闲 ¥5.02，账户合计 ¥15.06。另通过本地审核文件发布 33 个短期窗口，重跑后仍为 33 个。本次新增 0009 迁移及同租户两请求并发预算检查：限额只容一次输出预留时恰好放行一个，终态释放占用。`alembic check` 无待迁移变更。该脚本要求 `GATEWAY_DATABASE_URL` 指向名称以 `_test` 结尾的 PostgreSQL 专用库；会插入测试数据，不能指向业务库。联调容器在验证后删除。
 
 ## 验证与下一段工作
 
-运行 `uv run python -m unittest discover -s tests -v`。测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录、非流式及流式 Chat 自动入账，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；价格时间窗边界、空窗拒绝与异常恢复另有用例。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段在持久化业务库发布经复核的 CNY 成本价与完整日期窗口；随后补后台恢复、预算和 W2 其余协议路线。
+运行 `uv run python -m unittest discover -s tests -v`。46 个本地测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移、请求与尝试记录、四路线基本文本/SSE/工具、预算拦截零上游调用，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；价格时间窗边界、空窗拒绝、预算继承/在途/日界和异常恢复另有用例。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段补自动恢复、预算提醒与管理入口，并在持久化业务库发布经复核的 CNY 成本价与完整日期窗口。

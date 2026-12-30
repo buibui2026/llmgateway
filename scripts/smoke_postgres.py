@@ -4,6 +4,8 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,8 +15,10 @@ from sqlalchemy.orm import Session
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.billing import billing_summary, create_price_version
+from gateway.budget import set_budget_policy
 from gateway.providers.deepseek_pricing import price_windows
-from gateway.store import AttemptFact, RequestFact, Store, UsageEvent, utcnow
+from gateway.store import (AttemptFact, BudgetExceeded, BudgetReservation,
+                           RequestFact, Store, UsageEvent, utcnow)
 
 
 def main():
@@ -164,7 +168,34 @@ def main():
         assert request.entry_protocol == "openai_responses"
         assert request.route_id == responses_route
         assert event.billable_amount == "0.000060000000"
-    print("PostgreSQL migration, three routes, recovery, replay and CNY pricing: passed")
+    budget_tenant = store.create_tenant("budget-smoke")
+    budget_account = store.create_account(budget_tenant, "budget-smoke")
+    budget_keys = [store.create_key(budget_account, f"budget-{index}", [alias])
+                   for index in range(2)]
+    set_budget_policy(store, "tenant", budget_tenant, "limited", "CNY",
+                      "0.00008", "daily", "Asia/Shanghai")
+    barrier = threading.Barrier(2)
+
+    def admit_budget(key):
+        barrier.wait(timeout=10)
+        try:
+            return store.start_attempt(store.resolve_key(key["key"]), alias, "mock-model",
+                                       customer, provider, "CNY", budget_enabled=True,
+                                       max_output_tokens=10)
+        except BudgetExceeded:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(admit_budget, budget_keys))
+    accepted = [result for result in results if result is not None]
+    assert len(accepted) == 1 and results.count(None) == 1
+    with Session(store.engine) as session:
+        held = session.get(BudgetReservation, accepted[0][1])
+        assert held is not None and held.released_at is None
+    store.finish_attempt(*accepted[0], "incomplete")
+    with Session(store.engine) as session:
+        assert session.get(BudgetReservation, accepted[0][1]).released_at is not None
+    print("PostgreSQL migration, three routes, recovery, replay, CNY pricing and concurrent budget: passed")
 
 
 if __name__ == "__main__":
