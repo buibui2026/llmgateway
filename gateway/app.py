@@ -7,6 +7,7 @@ import re
 import secrets
 import uuid
 from collections import deque
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
 from typing import Any, Dict
 
@@ -21,8 +22,26 @@ from gateway.store import (BillingConfigurationError, BudgetConfigurationError,
 from gateway.billing import billing_summary
 from gateway.budget import valid_output_cap
 from gateway.errors import openai_budget_error
+from gateway.recovery import recovery_loop, start_heartbeat, stop_heartbeat
 
-app = FastAPI(title="LLM Gateway local service slice")
+
+@asynccontextmanager
+async def lifespan(_app):
+    cfg = settings()
+    task = None
+    if cfg["database_url"] and os.getenv("GATEWAY_RECOVERY_MODE", "1") != "0":
+        store = get_store(cfg["database_url"], cfg["key_pepper"])
+        task = asyncio.create_task(recovery_loop(store))
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="LLM Gateway local service slice", lifespan=lifespan)
 events = deque(maxlen=100)
 
 
@@ -394,9 +413,11 @@ async def chat(request: Request, authorization: str = Header(default="")):
               "stream": streamed, "status": "started", "usage_status": "pending", "usage": None,
               "tool_call_ids": [], "tool_result_ids": tool_result_ids}
     events.append(record)
+    heartbeat = start_heartbeat(store, attempt_id) if store is not None else None
 
     async def persist():
         if store is not None:
+            await stop_heartbeat(heartbeat)
             await run_in_threadpool(store.finish_attempt, request_id, attempt_id,
                                     record["status"], record["usage"])
 
@@ -602,8 +623,10 @@ async def messages(request: Request, authorization: str = Header(default=""),
               "upstream_model": route["upstream_model"], "stream": body.get("stream") is True,
               "status": "started", "usage": None, "usage_status": "pending"}
     events.append(record)
+    heartbeat = start_heartbeat(store, attempt_id)
 
     async def persist():
+        await stop_heartbeat(heartbeat)
         await run_in_threadpool(store.finish_attempt, request_id, attempt_id,
                                 record["status"], record["usage"])
 

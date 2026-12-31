@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from gateway.billing import create_price_version
 from gateway.budget import _window, set_budget_policy
-from gateway.store import (AttemptFact, BudgetConfigurationError, BudgetExceeded,
+from gateway.store import (AttemptFact, BudgetAlert, BudgetConfigurationError, BudgetExceeded,
                            BudgetPolicy, BudgetReservation, Store, utcnow)
 
 
@@ -77,6 +77,10 @@ class BudgetTests(unittest.TestCase):
         self.policy("account", self.account, "0")
         with self.assertRaisesRegex(BudgetExceeded, "account"):
             self.admit()
+        with self.assertRaisesRegex(BudgetExceeded, "account"):
+            self.admit()
+        with Session(self.store.engine) as session:
+            self.assertEqual(len(list(session.scalars(select(BudgetAlert)))), 1)
         set_budget_policy(self.store, "account", self.account, "inherit")
         self.policy("key", self.key["id"], "0")
         with self.assertRaisesRegex(BudgetExceeded, "key"):
@@ -92,7 +96,9 @@ class BudgetTests(unittest.TestCase):
         self.policy("tenant", self.tenant, "0.00008")
         request_id, attempt_id = self.admit()
         with Session(self.store.engine) as session, session.begin():
-            session.get(AttemptFact, attempt_id).created_at = utcnow() - timedelta(minutes=10)
+            attempt = session.get(AttemptFact, attempt_id)
+            attempt.created_at = utcnow() - timedelta(minutes=10)
+            attempt.last_activity_at = attempt.created_at
         with self.assertRaises(BudgetExceeded):
             self.admit(self.other_identity)
         self.assertEqual(self.store.recover_abandoned_attempts(), [attempt_id])
@@ -100,6 +106,21 @@ class BudgetTests(unittest.TestCase):
             self.assertIsNotNone(session.get(BudgetReservation, attempt_id).released_at)
         next_request, next_attempt = self.admit(self.other_identity)
         self.store.finish_attempt(next_request, next_attempt, "incomplete")
+
+    def test_heartbeat_prevents_recovery_of_active_long_request(self):
+        self.policy("tenant", self.tenant, "1")
+        request_id, attempt_id = self.admit()
+        with Session(self.store.engine) as session, session.begin():
+            attempt = session.get(AttemptFact, attempt_id)
+            attempt.created_at = utcnow() - timedelta(minutes=10)
+            attempt.last_activity_at = attempt.created_at
+        self.assertTrue(self.store.heartbeat_attempt(attempt_id))
+        self.assertEqual(self.store.recover_abandoned_attempts(), [])
+        self.assertFalse(self.store.finish_attempt(request_id, attempt_id, "incomplete",
+                                                  expected_status="started",
+                                                  stale_before=utcnow() - timedelta(minutes=5)))
+        self.store.finish_attempt(request_id, attempt_id, "completed")
+        self.assertFalse(self.store.heartbeat_attempt(attempt_id))
 
     def test_daily_window_uses_local_midnight_across_dst(self):
         start, end = _window(datetime(2026, 3, 8, 12, tzinfo=timezone.utc),

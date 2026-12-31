@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy.engine import make_url
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gateway.billing import billing_summary, create_price_version
 from gateway.budget import set_budget_policy
 from gateway.providers.deepseek_pricing import price_windows
-from gateway.store import (AttemptFact, BudgetExceeded, BudgetReservation,
+from gateway.store import (AttemptFact, BudgetAlert, BudgetExceeded, BudgetReservation,
                            RequestFact, Store, UsageEvent, utcnow)
 
 
@@ -62,7 +63,9 @@ def main():
         request = session.get(RequestFact, request_id)
         assert request.price_schedule_id == schedule_id and request.route_id == route
     with Session(store.engine) as session, session.begin():
-        session.get(AttemptFact, attempt_id).created_at = utcnow() - timedelta(minutes=10)
+        attempt = session.get(AttemptFact, attempt_id)
+        attempt.created_at = utcnow() - timedelta(minutes=10)
+        attempt.last_activity_at = attempt.created_at
     assert store.recover_abandoned_attempts() == [attempt_id]
     assert billing_summary(store, tenant, account, "CNY")["pending_attempt_count"] == 1
     usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
@@ -192,6 +195,22 @@ def main():
     with Session(store.engine) as session:
         held = session.get(BudgetReservation, accepted[0][1])
         assert held is not None and held.released_at is None
+    loser = budget_keys[results.index(None)]
+    for _ in range(2):
+        try:
+            store.start_attempt(store.resolve_key(loser["key"]), alias, "mock-model",
+                                customer, provider, "CNY", budget_enabled=True,
+                                max_output_tokens=10)
+            raise AssertionError("Expected budget denial")
+        except BudgetExceeded:
+            pass
+    with Session(store.engine) as session:
+        assert session.scalar(select(func.count()).select_from(BudgetAlert).where(
+            BudgetAlert.scope_id == budget_tenant)) == 1
+    with Session(store.engine) as session, session.begin():
+        session.get(AttemptFact, accepted[0][1]).last_activity_at = utcnow() - timedelta(minutes=10)
+    assert store.heartbeat_attempt(accepted[0][1])
+    assert accepted[0][1] not in store.recover_abandoned_attempts()
     store.finish_attempt(*accepted[0], "incomplete")
     with Session(store.engine) as session:
         assert session.get(BudgetReservation, accepted[0][1]).released_at is not None

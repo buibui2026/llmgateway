@@ -35,7 +35,19 @@ class BudgetConfigurationError(ValueError):
 
 
 class BudgetExceeded(ValueError):
-    pass
+    def __init__(self, scope_type, scope_id, policy_revision, currency, limit_amount,
+                 spent_amount, held_amount, requested_amount, period_start, period_end):
+        super().__init__(f"{scope_type} budget exceeded")
+        self.scope_type = scope_type
+        self.scope_id = scope_id
+        self.policy_revision = policy_revision
+        self.currency = currency
+        self.limit_amount = limit_amount
+        self.spent_amount = spent_amount
+        self.held_amount = held_amount
+        self.requested_amount = requested_amount
+        self.period_start = period_start
+        self.period_end = period_end
 
 
 class IdempotencyConflict(ValueError):
@@ -161,6 +173,8 @@ class AttemptFact(Base):
     usage_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     usage: Mapped[Optional[dict]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
+                                                      nullable=False)
 
 
 class AuditEvent(Base):
@@ -255,6 +269,24 @@ class BudgetReservation(Base):
     reserved_amount: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class BudgetAlert(Base):
+    __tablename__ = "budget_alerts"
+    __table_args__ = (UniqueConstraint("scope_type", "scope_id", "policy_revision", "period_start",
+                                      name="uq_budget_alert_period"),)
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    scope_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    policy_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    limit_amount: Mapped[str] = mapped_column(String(64), nullable=False)
+    spent_amount: Mapped[str] = mapped_column(String(64), nullable=False)
+    held_amount: Mapped[str] = mapped_column(String(64), nullable=False)
+    requested_amount: Mapped[str] = mapped_column(String(64), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class Store:
@@ -625,7 +657,15 @@ class Store:
             session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.rotated"))
             return self._insert_key(session, key.account_id, key.name, aliases, key.expires_at)
 
-    def start_attempt(self, identity: Dict[str, str], alias: str, upstream_model: str,
+    def start_attempt(self, *args, **kwargs):
+        try:
+            return self._start_attempt_impl(*args, **kwargs)
+        except BudgetExceeded as exc:
+            from gateway.budget import record_budget_alert
+            record_budget_alert(self, exc)
+            raise
+
+    def _start_attempt_impl(self, identity: Dict[str, str], alias: str, upstream_model: str,
                       price_version: Optional[str] = None,
                       provider_price_version: Optional[str] = None,
                       currency: Optional[str] = None, scheduled: bool = False,
@@ -735,7 +775,8 @@ class Store:
 
     def finish_attempt(self, request_id: str, attempt_id: str, status: str,
                        usage: Optional[dict] = None,
-                       expected_status: Optional[str] = None) -> bool:
+                       expected_status: Optional[str] = None,
+                       stale_before: Optional[datetime] = None) -> bool:
         with Session(self.engine) as session, session.begin():
             request = session.get(RequestFact, request_id)
             attempt = session.get(AttemptFact, attempt_id, with_for_update=True)
@@ -743,6 +784,12 @@ class Store:
                 raise ValueError("Unknown request or attempt")
             if expected_status is not None and attempt.status != expected_status:
                 return False
+            if stale_before is not None:
+                last_activity = attempt.last_activity_at
+                if last_activity.tzinfo is None:
+                    last_activity = last_activity.replace(tzinfo=timezone.utc)
+                if last_activity > stale_before:
+                    return False
             request.status = status
             attempt.status = status
             attempt.usage = usage
@@ -789,6 +836,14 @@ class Store:
             release_in_session(session, attempt_id)
         return True
 
+    def heartbeat_attempt(self, attempt_id: str) -> bool:
+        with Session(self.engine) as session, session.begin():
+            attempt = session.get(AttemptFact, attempt_id, with_for_update=True)
+            if attempt is None or attempt.status != "started":
+                return False
+            attempt.last_activity_at = utcnow()
+        return True
+
     def recover_abandoned_attempts(self, older_than_seconds: int = 300, limit: int = 100):
         """Close stale started attempts without sending another upstream request."""
         if older_than_seconds < 0 or not 1 <= limit <= 1000:
@@ -796,12 +851,12 @@ class Store:
         cutoff = utcnow() - timedelta(seconds=older_than_seconds)
         with Session(self.engine) as session:
             rows = list(session.execute(select(AttemptFact.request_id, AttemptFact.id).where(
-                AttemptFact.status == "started", AttemptFact.created_at <= cutoff).order_by(
-                AttemptFact.created_at, AttemptFact.id).limit(limit)))
+                AttemptFact.status == "started", AttemptFact.last_activity_at <= cutoff).order_by(
+                AttemptFact.last_activity_at, AttemptFact.id).limit(limit)))
         recovered = []
         for request_id, attempt_id in rows:
             if self.finish_attempt(request_id, attempt_id, "incomplete", None,
-                                   expected_status="started"):
+                                   expected_status="started", stale_before=cutoff):
                 recovered.append(attempt_id)
         return recovered
 

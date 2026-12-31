@@ -1,19 +1,22 @@
 """Currency-specific threshold budgets with durable in-flight output reservations."""
 
 import re
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from gateway.billing import price_usage
-from gateway.store import (Account, AuditEvent, BudgetConfigurationError, BudgetExceeded,
-                           BudgetPolicy, BudgetReservation, LedgerEntry, PriceVersion,
+from gateway.store import (Account, AuditEvent, BudgetAlert, BudgetConfigurationError,
+                           BudgetExceeded, BudgetPolicy, BudgetReservation, LedgerEntry, PriceVersion,
                            Tenant, VirtualKey, new_id, utcnow)
 
 MAX_OUTPUT_TOKENS = 10000000
+logger = logging.getLogger(__name__)
 
 
 def valid_output_cap(value):
@@ -124,8 +127,40 @@ def admit_in_session(session: Session, identity: dict, price_version: str,
         held = sum((Decimal(value) for value in held_rows), Decimal(0))
         limit = Decimal(policy.limit_amount)
         if spent + held >= limit or spent + held + reserved_amount > limit:
-            raise BudgetExceeded(f"{scope_type} budget exceeded")
+            raise BudgetExceeded(scope_type, scope_id, policy.revision, currency,
+                                 policy.limit_amount, format(spent, ".12f"),
+                                 format(held, ".12f"), format(reserved_amount, ".12f"),
+                                 start, end)
     return format(reserved_amount, ".12f")
+
+
+def record_budget_alert(store, exceeded: BudgetExceeded) -> bool:
+    """Persist one alert per policy revision and local budget period after denial rolls back."""
+    try:
+        with Session(store.engine) as session, session.begin():
+            session.add(BudgetAlert(id=new_id("bal"), scope_type=exceeded.scope_type,
+                                    scope_id=exceeded.scope_id,
+                                    policy_revision=exceeded.policy_revision,
+                                    currency=exceeded.currency,
+                                    limit_amount=exceeded.limit_amount,
+                                    spent_amount=exceeded.spent_amount,
+                                    held_amount=exceeded.held_amount,
+                                    requested_amount=exceeded.requested_amount,
+                                    period_start=exceeded.period_start,
+                                    period_end=exceeded.period_end))
+    except IntegrityError:
+        with Session(store.engine) as session:
+            existing = session.scalar(select(BudgetAlert.id).where(
+                BudgetAlert.scope_type == exceeded.scope_type,
+                BudgetAlert.scope_id == exceeded.scope_id,
+                BudgetAlert.policy_revision == exceeded.policy_revision,
+                BudgetAlert.period_start == exceeded.period_start))
+        if existing is not None:
+            return False
+        raise
+    logger.warning("Budget admission denied: scope=%s id=%s period=%s",
+                   exceeded.scope_type, exceeded.scope_id, exceeded.period_start.isoformat())
+    return True
 
 
 def release_in_session(session: Session, attempt_id: str):

@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from gateway.store import BillingConfigurationError, BudgetConfigurationError, BudgetExceeded
 from gateway.budget import valid_output_cap
 from gateway.errors import openai_budget_error
+from gateway.recovery import start_heartbeat, stop_heartbeat
 
 
 class UnsupportedBridge(ValueError):
@@ -285,8 +286,10 @@ async def proxy_chat_to_messages(store, identity, cfg, route, alias, body):
     except SQLAlchemyError:
         return _error(503, "Request store unavailable")
     record = {"status": "started", "usage": None}
+    heartbeat = start_heartbeat(store, attempt_id)
 
     async def persist():
+        await stop_heartbeat(heartbeat)
         await run_in_threadpool(store.finish_attempt, request_id, attempt_id,
                                 record["status"], record["usage"])
 

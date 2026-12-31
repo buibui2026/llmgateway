@@ -77,7 +77,9 @@ class StoreTests(unittest.TestCase):
             self.store.resolve_key(key["key"]), "coding-main", "mock-model",
             "customer", "provider", "CNY")
         with Session(self.store.engine) as session, session.begin():
-            session.get(AttemptFact, attempt_id).created_at = utcnow() - timedelta(minutes=10)
+            attempt = session.get(AttemptFact, attempt_id)
+            attempt.created_at = utcnow() - timedelta(minutes=10)
+            attempt.last_activity_at = attempt.created_at
         self.assertEqual(self.store.recover_abandoned_attempts(), [attempt_id])
         self.assertEqual(self.store.recover_abandoned_attempts(), [])
         with Session(self.store.engine) as session:
