@@ -2,7 +2,7 @@
 
 面向 OpenAI / Anthropic 协议的通用 LLM 网关，计划提供统一推理入口、多租户授权、虚拟 Key、模型路由和可追溯账单。后端已选 Python / FastAPI，DeepSeek 用于兼容性验证。
 
-**当前阶段：D2 本地原型已跑通；数据库模式下的“登录 → 签发 Key → Chat 推理 → 查账”已通过。四条计划路线的基本文本、正常 SSE 与单函数两轮往返已通过 DeepSeek 本地真实调用。CNY 成本价、可选预算准入、拒绝告警记录和异常尝试恢复已有本地及 PostgreSQL 临时容器验证；角色限定的预算管理与会话告警列表 API 已通过本地测试。完整协议与应用验收、持久化价格发布和服务器部署仍待完成。**
+**当前阶段：D2 本地原型已跑通；数据库模式下的“登录 → 签发 Key → Chat 推理 → 查账”已通过。四条计划路线的基本文本、正常 SSE 与单函数两轮往返已通过 DeepSeek 本地真实调用。CNY 成本价、可选预算准入、拒绝告警记录和异常尝试恢复已有本地及 PostgreSQL 临时容器验证；角色限定的预算管理、会话告警 API 及告警管理页已通过本地测试。完整协议与应用验收、持久化价格发布和服务器部署仍待完成。**
 
 ## 从这里开始
 
@@ -16,6 +16,7 @@
 | [兼容性登记](docs/compatibility.md) | 路由与应用的验证状态和证据要求 |
 | [D2 本地联调](docs/d2-local.md) | 最小网关、OpenCode 配置、实测结果与复现方式 |
 | [首版实现进展](docs/implementation.md) | 数据库身份、迁移、启动方式与当前覆盖范围 |
+| [预算提醒管理页](gateway/web/admin.html) | 登录后按角色查看持久预算告警；本地服务路径为 `/admin/` |
 | [DeepSeek 价格核对](docs/pricing-deepseek.md) | 当前公开参考价、时段规则和发布边界 |
 | [DeepSeek 四路线真实调用](docs/evidence/deepseek-four-routes-2026-12-31.md) | 基本文本、SSE、工具两轮与账本的本地证据 |
 | [原始资料归档](archive/README.md) | 导入文件、旧版本、HTML 阅览稿、过程脚本与完整性清单 |
@@ -34,7 +35,7 @@ llmgateway/
 │   ├── contracts/d1.md        # 当前契约草案
 │   └── assets/                # 架构、数据流、依赖和排期 SVG
 ├── examples/contracts/d1.json # 合成输入与预期输出
-├── gateway/                  # D2 本地 Chat 网关原型
+├── gateway/                  # FastAPI 网关、预算管理与轻量管理页
 ├── migrations/               # 首版数据库迁移
 ├── d2/opencode.jsonc         # OpenCode 本地项目配置，无凭证
 ├── tests/                    # D2 假上游联调检查

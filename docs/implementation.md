@@ -11,7 +11,8 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 | W1.03 模型授权 | Key 与模型别名的显式授权，`/v1/models` 按 Key 过滤，未授权模型调用出站前拒绝；账户新 Key 仅能继承本账户已有有效 Key 的模型范围 | 租户层授权、控制台、完整权限审计 |
 | W3.01 请求事实 | 出站前在数据库保存请求和尝试、价格版本；完成后记录状态和原始 usage。缺失或不完整用量进入 pending；请求心跳保护活跃长请求，服务后台将超龄 started 尝试收敛为 incomplete/pending，迟到用量可补记 | 持久缓冲及待核对人工流程 |
 | W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；价格时间窗按模型和请求开始时间选择并固定版本；DeepSeek CNY 成本价及元旦时段在隔离 PostgreSQL 复算，四路线真实 usage 在临时库按核对时档位入账 | 持久化业务库价格发布、供应方账单对账和冲正管理流程 |
-| W3.03 预算准入 | 可选开启：租户显式日/月限额，账户及 Key 可继承或设独立限额；按账本已入账金额和在途输出预估金额准入，出站前返回 `budget_exceeded`；终态及后台异常恢复释放占用；拒绝告警事件按策略版本和账期去重并写日志；角色限定的预算修改与会话告警列表、资源版本冲突及跨租户拒绝已通过本地测试；PostgreSQL 并发准入及真实 DeepSeek 有限额调用通过 | 管理界面消费告警、主动推送、服务器验收 |
+| W3.03 预算准入 | 可选开启：租户显式日/月限额，账户及 Key 可继承或设独立限额；按账本已入账金额和在途输出预估金额准入，出站前返回 `budget_exceeded`；终态及后台异常恢复释放占用；拒绝告警事件按策略版本和账期去重并写日志；角色限定的预算修改、会话告警列表和轻量管理页告警读取已通过本地测试；PostgreSQL 并发准入及真实 DeepSeek 有限额调用通过 | 主动推送、服务器验收 |
+| W4.01 管理台 | `/admin/` 可用账户登录、按会话角色查看预算告警、分页、手动刷新和退出；首页可见时每 30 秒轮询一次 | 账户、Key、授权、渠道、价格配置及完整消费视图 |
 | W3.04 消费汇总 | 内部函数和账户会话 API 按币种、Key 汇总账本；账户范围内查询请求列表和明细 | 时间及模型筛选、导出、管理员跨账户视图与前端 |
 | W2 Chat 路线 | 数据库模式由别名选择 OpenAI Chat 渠道、真实模型、地址及凭证环境变量；DeepSeek 基本文本、正常 SSE、单函数两轮往返已通过，D2 OpenCode 文件工具闭环通过 | 能力匹配、多候选优先级、完整参数矩阵及新增供应商验证 |
 | W2 Messages 原生及 Chat 桥接 | `/v1/messages` 的 x-api-key/Bearer 虚拟 Key、渠道出站、文本、SSE、工具内容块往返及独立用量归一化；Chat → Messages 的文本、流式及单函数两轮映射均通过 DeepSeek 本地真实调用 | 完整参数矩阵、取消/背压、复杂分片及真实应用专项验证 |
@@ -36,7 +37,7 @@ uv run python scripts/set_budget_policy.py --scope-type account --scope-id acc_.
 
 数据库模式默认开启后台异常恢复：每 30 秒扫描一次，只有持续 300 秒没有心跳的 started 尝试才进入 incomplete/pending 并释放在途占用。活跃请求每 30 秒刷新心跳，回收时在同一行锁下再次检查时间。可用 `GATEWAY_RECOVERY_MODE=0` 关闭后台扫描，或手动运行 [`recover_attempts.py`](../scripts/recover_attempts.py)。进程停机后的未决尝试会在服务重启后回收；用量晚到仍按原事件补记。
 
-预算拒绝后会在独立事务中写入一条 `budget_alerts` 事件，同一范围、策略版本和账期只保留首条，并向服务日志写一条告警。管理会话可用 `GET /admin/v1/budget-alerts?limit=20` 轮询持久告警，返回 `data[]` 与 `next_cursor`；普通用户仅见本账户/Key 及所在租户告警，租户告警的金额字段被遮蔽；租户管理员见本租户完整告警，平台管理员见全部。无会话返回 401，跨权限游标或非法 limit 返回 400；[本地证据](evidence/budget-alert-feed-2026-12-31.md)覆盖三种告警范围和角色。该读取路径是 W3.03 的暂定实现，尚未列入 D1 端点清单，需随 Q5 复核。受信任的数据库操作者也可运行 `uv run python scripts/show_budget_alerts.py --scope-id ten_...` 查看。事件不含请求正文和密钥。管理界面、邮件及主动推送尚未接入。
+预算拒绝后会在独立事务中写入一条 `budget_alerts` 事件，同一范围、策略版本和账期只保留首条，并向服务日志写一条告警。管理会话可用 `GET /admin/v1/budget-alerts?limit=20` 轮询持久告警，返回 `data[]` 与 `next_cursor`；普通用户仅见本账户/Key 及所在租户告警，租户告警的金额字段被遮蔽；租户管理员见本租户完整告警，平台管理员见全部。无会话返回 401，跨权限游标或非法 limit 返回 400；[本地证据](evidence/budget-alert-feed-2026-12-31.md)覆盖三种告警范围和角色。`/admin/` 轻量页消费此接口；该读取路径仍是 W3.03 的暂定实现，尚未列入 D1 端点清单，需随 Q5 复核。受信任的数据库操作者也可运行 `uv run python scripts/show_budget_alerts.py --scope-id ten_...` 查看。事件不含请求正文和密钥；邮件及主动推送尚未接入。
 
 预算是阈值控制：输入费用、上游超出输出上限、迟到用量和账本修正可能使最终金额超过限额。生产启用前还需复核价格日历及异常恢复方案。预算管理 API 使用管理员会话：平台管理员可修改租户、账户和 Key；租户管理员可修改本租户账户和 Key；普通用户只能读取自己账户及 Key 的预算。跨租户修改返回 404，版本冲突返回 409，修改必须携带会话 CSRF token。租户预算必须为 `limited`；未配置预算的历史租户在列表中显示 `budget: null`，开启预算准入前必须补齐。示例请求：
 
@@ -126,6 +127,8 @@ uv run python scripts/run_local_gateway.py --credential-file /path/to/local/deep
 
 `GATEWAY_ADMIN_COOKIE_SECURE=0` 只适用于本机 HTTP 回环地址；默认值为 `1`，要求 HTTPS 才发送管理 Cookie。登录接口为 `POST /admin/v1/session`，提交 JSON `username` 和 `password`，响应提供账户身份与 CSRF token；`GET /admin/v1/session` 可读取会话，`DELETE` 需 `X-CSRF-Token`。`GET /admin/v1/keys` 按角色列出授权范围内 Key；`POST /admin/v1/keys` 当前仍只给会话所属账户签发，提交 `name` 与 `allowed_models`，并携带 `X-CSRF-Token` 和 `Idempotency-Key`，仅首次创建响应包含 Key 明文。账户只能从已有有效 Key 的模型授权范围内签发新 Key，初始授权仍由本机初始化脚本提供。`GET /admin/v1/usage/summary?currency=CNY` 返回当前会话账户的金额、待核对次数及按 Key 分类的 Token/金额；`GET /admin/v1/requests` 和 `GET /admin/v1/requests/{id}` 仅查当前会话账户。推理 Key 不能作为管理会话。管理员跨账户消费视图与完整 Key 生命周期 API 尚未实现。
 
+本地启动后打开 `http://127.0.0.1:8765/admin/`，使用上面的账户登录即可查看预算提醒。页面不保存密码或 CSRF token 到浏览器存储；数据由同源管理 API 按会话权限返回。当前只覆盖预算告警，完整管理台仍待开发。页面资源加载、会话保护与安全响应头的测试见[管理页证据](evidence/admin-console-2026-12-31.md)；尚未完成浏览器视觉验收。
+
 本地合成计费测试通过内部 `create_price_version` 建立账户价与供应方成本价，并设置 `GATEWAY_BILLING_PRICE_VERSION`、`GATEWAY_PROVIDER_PRICE_VERSION`、`GATEWAY_BILLING_CURRENCY`。这三个变量须同时设置，且引用数据库中同币种的版本；版本缺失时请求在上游调用前返回 503。新增的时间窗模式设置 `GATEWAY_PRICE_SCHEDULE_MODE=1`，清空上述三个静态变量，然后依据已发布的模型、币种、档位及生效区间选择价格；空窗或静态/时间窗混用均在出站前拒绝。用户确认 DeepSeek 账户以 CNY 按实际成本价计费；公开价格和日期依据见[DeepSeek 价格说明](pricing-deepseek.md)。隔离测试已复算，尚未发布到持久化业务库。`billing_summary` 是内部函数，调用方负责账户授权；本机命令以数据库操作者身份运行。
 
 本机价格发布工具为 [`create_price_version.py`](../scripts/create_price_version.py) 与 [`publish_price_schedule.py`](../scripts/publish_price_schedule.py)。分别用 `--help` 查看参数；账户价格和供应方成本价格分别建立版本，JSON 费率文件保留在本机。时间窗使用带时区的 RFC3339 起止时间及核对来源，同一模型冲突窗口会被拒绝，完全相同的重试返回原窗口。DeepSeek 高低峰可用 [`publish_deepseek_calendar.py`](../scripts/publish_deepseek_calendar.py) 按审核日历批量生成，短期清单见[价格核对](pricing-deepseek.md)。用户已确认当前 DeepSeek 账户按成本价计费，其他渠道仍需单独定价。
@@ -152,4 +155,4 @@ uv run python scripts/smoke_real_chat_billing.py --credential-file /path/to/loca
 
 ## 验证与下一段工作
 
-运行 `uv run python -m unittest discover -s tests -v`。51 个本地测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移及旧尝试数据回填、请求与尝试记录、四路线基本文本/SSE/工具、预算拦截零上游调用，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；新增用例验证预算管理角色、资源版本冲突、操作者审计、修改后的准入效果，以及告警列表的权限、分页和金额遮蔽。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段让管理界面消费告警，并在持久化业务库发布经复核的 CNY 成本价与完整日期窗口。
+运行 `uv run python -m unittest discover -s tests -v`。52 个本地测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移及旧尝试数据回填、请求与尝试记录、四路线基本文本/SSE/工具、预算拦截零上游调用，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；新增用例验证预算管理角色、资源版本冲突、操作者审计、修改后的准入效果，以及告警列表的权限、分页、金额遮蔽与管理页静态入口。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段补账户与 Key 的管理操作及消费视图，并在持久化业务库发布经复核的 CNY 成本价与完整日期窗口。

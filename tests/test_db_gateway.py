@@ -92,6 +92,24 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.aclose()
 
+    async def test_admin_console_serves_protected_alert_client(self):
+        page = await self.client.get("/admin/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('href="assets/admin.css"', page.text)
+        self.assertIn('src="assets/admin.js"', page.text)
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertIn("default-src 'none'", page.headers["content-security-policy"])
+        self.assertIn("frame-ancestors 'none'", page.headers["content-security-policy"])
+        self.assertEqual(page.headers["x-frame-options"], "DENY")
+        stylesheet = await self.client.get("/admin/assets/admin.css")
+        script = await self.client.get("/admin/assets/admin.js")
+        self.assertEqual(stylesheet.status_code, 200)
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("text/css", stylesheet.headers["content-type"])
+        self.assertIn("text/javascript", script.headers["content-type"])
+        self.assertIn("/admin/v1/budget-alerts", script.text)
+        self.assertEqual((await self.client.get("/admin/v1/budget-alerts")).status_code, 401)
+
     async def test_budget_alert_feed_scopes_and_redacts_tenant_amounts(self):
         tenant = self.store.create_tenant("alert-feed")
         admin_account = self.store.create_account(tenant, "admin")

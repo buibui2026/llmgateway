@@ -9,12 +9,13 @@ import uuid
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from gateway.store import (BillingConfigurationError, BudgetConfigurationError,
@@ -45,6 +46,33 @@ async def lifespan(_app):
 
 app = FastAPI(title="LLM Gateway local service slice", lifespan=lifespan)
 events = deque(maxlen=100)
+ADMIN_WEB = Path(__file__).resolve().parent / "web"
+ADMIN_HTML_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                               "connect-src 'self'; form-action 'self'; base-uri 'none'; "
+                               "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+@app.get("/admin/", include_in_schema=False)
+async def admin_console():
+    return FileResponse(ADMIN_WEB / "admin.html", headers=ADMIN_HTML_HEADERS)
+
+
+@app.get("/admin/assets/admin.css", include_in_schema=False)
+async def admin_console_css():
+    return FileResponse(ADMIN_WEB / "assets" / "admin.css", media_type="text/css",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/admin/assets/admin.js", include_in_schema=False)
+async def admin_console_js():
+    return FileResponse(ADMIN_WEB / "assets" / "admin.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def settings() -> Dict[str, str]:
@@ -251,7 +279,8 @@ async def admin_keys(request: Request, limit: int = 20, cursor: str = "", accoun
 
 
 @app.get("/admin/v1/budget-alerts")
-async def admin_budget_alerts(request: Request, limit: int = 20, cursor: str = ""):
+async def admin_budget_alerts(request: Request, response: Response,
+                              limit: int = 20, cursor: str = ""):
     store = admin_store()
     if store is None:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
@@ -267,6 +296,7 @@ async def admin_budget_alerts(request: Request, limit: int = 20, cursor: str = "
         return admin_error(400, "invalid_request", "Invalid alert limit or cursor")
     except SQLAlchemyError:
         return admin_error(503, "gateway_unavailable", "Budget alert store unavailable")
+    response.headers["Cache-Control"] = "no-store"
     return {"data": rows, "next_cursor": next_cursor}
 
 

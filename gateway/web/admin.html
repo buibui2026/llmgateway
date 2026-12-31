@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>预算提醒 · LLM Gateway</title>
+  <link rel="stylesheet" href="assets/admin.css">
+  <script src="assets/admin.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">G</span><span>LLM Gateway</span></div>
+      <span class="environment">管理会话</span>
+    </header>
+
+    <main>
+      <section class="intro" aria-labelledby="page-title">
+        <p class="eyebrow">预算监控</p>
+        <h1 id="page-title">预算提醒</h1>
+        <p class="subtitle">查看因预算阈值而被拦截的请求。告警按策略版本和账期去重；首页可见时每 30 秒检查一次最新记录。</p>
+      </section>
+
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+
+      <section id="login-panel" class="panel login-panel" aria-labelledby="login-title" hidden>
+        <div class="panel-heading">
+          <p class="eyebrow">身份验证</p>
+          <h2 id="login-title">登录管理会话</h2>
+          <p>使用本地操作者创建的账户登录。推理 Key 不能用于此处。</p>
+        </div>
+        <form id="login-form">
+          <label for="username">用户名</label>
+          <input id="username" name="username" autocomplete="username" required maxlength="200">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button id="login-button" class="button primary" type="submit">登录并查看提醒</button>
+        </form>
+      </section>
+
+      <section id="dashboard" hidden aria-labelledby="alerts-title">
+        <div class="account-bar panel">
+          <div>
+            <span class="small-label">当前账户</span>
+            <strong id="account-id" class="account-id"></strong>
+          </div>
+          <div class="account-actions">
+            <span id="role-label" class="role-badge"></span>
+            <button id="logout-button" class="button text-button" type="button">退出登录</button>
+          </div>
+        </div>
+
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">按最新时间排序</p>
+            <h2 id="alerts-title">阈值告警</h2>
+          </div>
+          <button id="refresh-button" class="button secondary" type="button">刷新列表</button>
+        </div>
+        <div id="alerts-list" class="alerts-list" aria-live="polite" aria-busy="false"></div>
+        <div class="pagination">
+          <button id="previous-button" class="button secondary" type="button">上一页</button>
+          <span id="page-label" aria-live="polite">第 1 页</span>
+          <button id="next-button" class="button secondary" type="button">下一页</button>
+        </div>
+        <p class="footnote">租户预算告警对普通用户隐藏金额。此页面提供会话内轮询，不发送邮件或外部消息。</p>
+      </section>
+    </main>
+
+    <footer>LLM Gateway · 本地管理页</footer>
+  </div>
+</body>
+</html>
