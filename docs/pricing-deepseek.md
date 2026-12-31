@@ -1,6 +1,6 @@
 # DeepSeek 价格核对与发布边界
 
-本页记录 2026-12-30 UTC 查到的公开资料，供配置审核使用。价格可能变化，发布前应重新核对[中文价格页](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)及[英文价格页](https://api-docs.deepseek.com/quick_start/pricing/)。用户已确认该 DeepSeek 账户以 **CNY** 结算，首版账户售价按实际供应方成本价，不加价。本仓库尚未把下列公开价格发布到持久化业务库。
+本页记录 2026-12-30 UTC 查到、2026-12-31 UTC 再次核对的公开资料，供配置审核使用。价格可能变化，发布前应重新核对[中文价格页](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)及[英文价格页](https://api-docs.deepseek.com/quick_start/pricing/)。用户已确认该 DeepSeek 账户以 **CNY** 结算，首版账户售价按实际供应方成本价，不加价。本仓库尚未把下列公开价格发布到持久化业务库。
 
 ## 公开参考价
 
@@ -26,3 +26,5 @@
 [`deepseek_pricing.py`](../gateway/providers/deepseek_pricing.py)可将已核对日期范围和节假日清单展开为高低峰 UTC 窗口，越过核对范围时拒绝生成。已核对的短期清单保存在[2026-12-30 至 2027-01-08 日历](deepseek-holidays-2026-12-30.json)；[`publish_deepseek_calendar.py`](../scripts/publish_deepseek_calendar.py)接受该格式的本地文件及四个价格版本 ID，逐窗发布，完全相同的重试不会复制窗口。该工具不自动抓取日历，也不自动刷新公开价。
 
 PostgreSQL 隔离检查用上述 CNY 公开价及合成 Token 样本复算通过，并用本地文件发布 33 个短期窗口，重复发布保持 33 个。尚未对真实供应方账单逐笔对账。发布到持久化业务库前仍需核对当时的价目、日期覆盖范围、额外工具费用及测试预算。
+
+2026-12-31 UTC 的[四路线真实调用](evidence/deepseek-four-routes-2026-12-31.md)使用当前空闲时段 CNY 参考价和一次性数据库验证返回 usage 的网关计价；这不是持久化业务库发布，也不是供应方账单对账。

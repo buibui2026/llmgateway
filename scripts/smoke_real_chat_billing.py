@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.billing import create_price_version
+from gateway.budget import set_budget_policy
 from gateway.store import AttemptFact, Store, UsageEvent
 
 
@@ -53,16 +55,26 @@ async def call_gateway(password, prompt):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--credential-file", type=Path, required=True)
+    credentials = parser.add_mutually_exclusive_group(required=True)
+    credentials.add_argument("--credential-file", type=Path)
+    credentials.add_argument("--credential-stdin", action="store_true",
+                             help="Read one credential line from standard input; keep it out of files")
+    parser.add_argument("--prompt", help="Short disposable prompt; required with --credential-stdin")
     args = parser.parse_args()
-    if not args.credential_file.is_file():
-        parser.error("Credential file does not exist")
-    credential = read_credential(args.credential_file)
+    if args.credential_stdin:
+        if args.prompt is None:
+            parser.error("--prompt is required with --credential-stdin")
+        credential = (getpass.getpass("DeepSeek credential: ") if sys.stdin.isatty()
+                      else sys.stdin.readline().strip())
+    else:
+        if not args.credential_file.is_file():
+            parser.error("Credential file does not exist")
+        credential = read_credential(args.credential_file)
     if not credential:
-        parser.error("Credential file has no DEEPSEEK_API_KEY")
-    if sys.stdin.isatty():
+        parser.error("DeepSeek credential is missing")
+    if args.prompt is None and sys.stdin.isatty():
         parser.error("Provide a short prompt on standard input")
-    prompt = sys.stdin.read().strip()
+    prompt = (args.prompt if args.prompt is not None else sys.stdin.read()).strip()
     if not prompt or len(prompt) > 500:
         parser.error("Prompt must contain 1 to 500 characters")
     with tempfile.TemporaryDirectory() as directory:
@@ -73,6 +85,7 @@ def main():
             "GATEWAY_BILLING_PRICE_VERSION": "smoke_account",
             "GATEWAY_PROVIDER_PRICE_VERSION": "smoke_provider",
             "GATEWAY_BILLING_CURRENCY": "CNY",
+            "GATEWAY_BUDGET_MODE": "1",
             "GATEWAY_ADMIN_COOKIE_SECURE": "0",
             "GATEWAY_UPSTREAM_URL": "https://api.deepseek.com/chat/completions",
             "GATEWAY_UPSTREAM_MODEL": "deepseek-flash",
@@ -92,6 +105,8 @@ def main():
             "DEEPSEEK_API_KEY", {"thinking": {"type": "disabled"}})
         store.create_route("coding-main", channel_id, "deepseek-flash")
         tenant = store.create_tenant("smoke")
+        set_budget_policy(store, "tenant", tenant, "limited", "CNY", "0.01",
+                          "daily", "Asia/Shanghai")
         account = store.create_account(tenant, "smoke")
         store.create_key(account, "bootstrap", ["coding-main"])
         password = secrets.token_urlsafe(32)

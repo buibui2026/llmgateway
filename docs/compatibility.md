@@ -6,12 +6,12 @@
 
 | 路线 | 入口 | 上游协议 | 文本 | SSE | 函数工具 | 真实渠道与证据 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Chat → Chat | `/v1/chat/completions` | OpenAI Chat | D2 本地通过 | D2 本地通过 | D2 OpenCode 本地通过 | DeepSeek `deepseek-flash`；[D2 记录](d2-local.md)；首版验收待执行 |
-| Responses → Responses | `/v1/responses` | OpenAI Responses | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_responses_gateway.py`](../tests/test_responses_gateway.py)；DeepSeek 真实渠道待验证 |
-| Messages → Messages | `/v1/messages` | Anthropic Messages | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_messages_gateway.py`](../tests/test_messages_gateway.py)；DeepSeek 兼容渠道待真实调用 |
-| Chat → Messages | `/v1/chat/completions` | Anthropic Messages | 假上游通过 | 假上游通过 | 假上游两轮通过 | [`test_messages_gateway.py`](../tests/test_messages_gateway.py)；真实应用与渠道待验证 |
+| Chat → Chat | `/v1/chat/completions` | OpenAI Chat | DeepSeek 本地通过 | DeepSeek 本地通过 | DeepSeek 单函数两轮通过；D2 OpenCode 文件工具通过 | [`DeepSeek 四路线记录`](evidence/deepseek-four-routes-2026-12-31.md)、[D2 记录](d2-local.md)；首版验收待执行 |
+| Responses → Responses | `/v1/responses` | OpenAI Responses | DeepSeek 本地通过 | DeepSeek 本地通过 | DeepSeek 单函数两轮通过 | [`DeepSeek 四路线记录`](evidence/deepseek-four-routes-2026-12-31.md)、[`test_responses_gateway.py`](../tests/test_responses_gateway.py)；完整矩阵待验收 |
+| Messages → Messages | `/v1/messages` | Anthropic Messages | DeepSeek 本地通过 | DeepSeek 本地通过 | DeepSeek 单函数两轮通过 | [`DeepSeek 四路线记录`](evidence/deepseek-four-routes-2026-12-31.md)、[`test_messages_gateway.py`](../tests/test_messages_gateway.py)；完整矩阵待验收 |
+| Chat → Messages | `/v1/chat/completions` | Anthropic Messages | DeepSeek 本地通过 | DeepSeek 本地通过 | DeepSeek 单函数两轮通过 | [`DeepSeek 四路线记录`](evidence/deepseek-four-routes-2026-12-31.md)、[`test_messages_gateway.py`](../tests/test_messages_gateway.py)；真实应用和完整矩阵待验收 |
 
-`GET /v1/models` 在数据库模式按 Key 授权和活动 Chat/Messages 路由列出别名；双假上游 Chat 路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。这些本地合成测试不构成真实供应商的 Messages 兼容性通过证据。
+`GET /v1/models` 在数据库模式按 Key 授权和活动路由列出别名；双假上游 Chat 路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。四路线真实调用只证明已列出的基本文本、正常 SSE 和单函数两轮路径，不替代完整协议或应用矩阵验收。
 
 ## 应用矩阵
 
