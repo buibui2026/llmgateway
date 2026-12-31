@@ -92,6 +92,105 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.aclose()
 
+    async def test_budget_alert_feed_scopes_and_redacts_tenant_amounts(self):
+        tenant = self.store.create_tenant("alert-feed")
+        admin_account = self.store.create_account(tenant, "admin")
+        user_account = self.store.create_account(tenant, "user")
+        key = self.store.create_key(user_account, "notice", ["coding-main"])
+        other_tenant = self.store.create_tenant("other-alert-feed")
+        other_account = self.store.create_account(other_tenant, "other")
+        other_key = self.store.create_key(other_account, "other", ["coding-main"])
+        set_budget_policy(self.store, "tenant", tenant, "limited", "CNY", "10",
+                          "daily", "Asia/Shanghai")
+        set_budget_policy(self.store, "account", user_account, "limited", "CNY", "10",
+                          "daily", "Asia/Shanghai")
+        set_budget_policy(self.store, "key", key["id"], "limited", "CNY", "0",
+                          "daily", "Asia/Shanghai")
+        body = {"model": "coding-main", "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 10}
+
+        async def denied(plaintext_key):
+            response = await self.client.post("/v1/chat/completions", json=body,
+                headers={"Authorization": f"Bearer {plaintext_key}"})
+            self.assertEqual(response.status_code, 429)
+
+        os.environ["GATEWAY_BUDGET_MODE"] = "1"
+        try:
+            await denied(key["key"])
+            await denied(key["key"])
+            set_budget_policy(self.store, "key", key["id"], "inherit")
+            set_budget_policy(self.store, "account", user_account, "limited", "CNY", "0",
+                              "daily", "Asia/Shanghai")
+            await denied(key["key"])
+            set_budget_policy(self.store, "account", user_account, "inherit")
+            set_budget_policy(self.store, "tenant", tenant, "limited", "CNY", "0",
+                              "daily", "Asia/Shanghai")
+            await denied(key["key"])
+            set_budget_policy(self.store, "tenant", other_tenant, "limited", "CNY", "0",
+                              "daily", "Asia/Shanghai")
+            await denied(other_key["key"])
+        finally:
+            os.environ["GATEWAY_BUDGET_MODE"] = "0"
+        self.assertEqual(FakeUpstream.calls, [])
+
+        actors = {}
+        for label, role, account in (("platform", "platform_admin", admin_account),
+                                     ("admin", "tenant_admin", admin_account),
+                                     ("user", "user", user_account),
+                                     ("foreign", "user", other_account)):
+            if label == "platform":
+                platform_account = self.store.create_account(tenant, "platform")
+                account = platform_account
+            password = secrets.token_urlsafe(24)
+            username = f"{label}-{account}"
+            self.store.create_admin_user(account, username, password, role=role)
+            client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                       base_url="http://gateway")
+            login = await client.post("/admin/v1/session", json={
+                "username": username, "password": password})
+            self.assertEqual(login.status_code, 200)
+            actors[label] = client
+        try:
+            user = actors["user"]
+            page = await user.get("/admin/v1/budget-alerts?limit=1")
+            self.assertEqual(page.status_code, 200)
+            seen = []
+            while True:
+                payload = page.json()
+                seen.extend(payload["data"])
+                if payload["next_cursor"] is None:
+                    break
+                page = await user.get("/admin/v1/budget-alerts?limit=1&cursor="
+                                      + payload["next_cursor"])
+                self.assertEqual(page.status_code, 200)
+            self.assertEqual({row["scope_type"] for row in seen},
+                             {"tenant", "account", "key"})
+            self.assertEqual(len({row["id"] for row in seen}), 3)
+            tenant_notice = next(row for row in seen if row["scope_type"] == "tenant")
+            self.assertEqual(tenant_notice["code"], "budget_exceeded")
+            self.assertTrue(tenant_notice["created_at"].endswith("+00:00"))
+            self.assertNotIn("limit", tenant_notice)
+            self.assertNotIn("spent", tenant_notice)
+            self.assertIn("limit", next(row for row in seen if row["scope_type"] == "key"))
+            admin_rows = (await actors["admin"].get("/admin/v1/budget-alerts")).json()["data"]
+            self.assertEqual({row["id"] for row in admin_rows}, {row["id"] for row in seen})
+            self.assertIn("limit", next(row for row in admin_rows
+                                        if row["scope_type"] == "tenant"))
+            foreign_rows = (await actors["foreign"].get(
+                "/admin/v1/budget-alerts")).json()["data"]
+            self.assertEqual([row["scope_id"] for row in foreign_rows], [other_tenant])
+            self.assertEqual((await actors["foreign"].get(
+                f"/admin/v1/budget-alerts?cursor={seen[0]['id']}")).status_code, 400)
+            platform_rows = (await actors["platform"].get(
+                "/admin/v1/budget-alerts?limit=100")).json()["data"]
+            self.assertTrue({row["id"] for row in seen}.issubset(
+                {row["id"] for row in platform_rows}))
+            self.assertEqual((await user.get("/admin/v1/budget-alerts?limit=101")).status_code, 400)
+            self.assertEqual((await self.client.get("/admin/v1/budget-alerts")).status_code, 401)
+        finally:
+            for client in actors.values():
+                await client.aclose()
+
     async def test_budget_management_roles_revision_and_admission(self):
         tenant = self.store.create_tenant("managed-budget")
         platform_account = self.store.create_account(tenant, "platform")

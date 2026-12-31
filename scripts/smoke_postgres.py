@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gateway.billing import billing_summary, create_price_version
-from gateway.budget import set_budget_policy
+from gateway.budget import list_budget_alerts, set_budget_policy
 from gateway.providers.deepseek_pricing import price_windows
 from gateway.store import (AttemptFact, BudgetAlert, BudgetExceeded, BudgetReservation,
                            RequestFact, Store, UsageEvent, utcnow)
@@ -207,6 +207,16 @@ def main():
     with Session(store.engine) as session:
         assert session.scalar(select(func.count()).select_from(BudgetAlert).where(
             BudgetAlert.scope_id == budget_tenant)) == 1
+    user_actor = {"role": "user", "tenant_id": budget_tenant,
+                  "account_id": budget_account}
+    user_alerts, cursor = list_budget_alerts(store, user_actor)
+    assert len(user_alerts) == 1 and cursor is None
+    assert user_alerts[0]["scope_id"] == budget_tenant and "limit" not in user_alerts[0]
+    admin_alerts, _ = list_budget_alerts(store, {**user_actor, "role": "tenant_admin"})
+    assert len(admin_alerts) == 1 and admin_alerts[0]["limit"] == "0.00008"
+    foreign_alerts, _ = list_budget_alerts(store, {"role": "user", "tenant_id": tenant,
+                                                    "account_id": account})
+    assert foreign_alerts == []
     with Session(store.engine) as session, session.begin():
         session.get(AttemptFact, accepted[0][1]).last_activity_at = utcnow() - timedelta(minutes=10)
     assert store.heartbeat_attempt(accepted[0][1])

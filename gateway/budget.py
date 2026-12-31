@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -56,6 +56,10 @@ def _policy_dict(policy, scope_type):
     return {"mode": "limited", "currency": policy.currency,
             "limit": policy.limit_amount, "period": policy.period,
             "timezone": policy.timezone}
+
+
+def _utc_timestamp(value):
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 def _resource_dict(session, scope_type, subject):
@@ -118,6 +122,58 @@ def list_budget_resources(store, scope_type, actor, limit=20, cursor=None, accou
         rows = list(session.scalars(query.order_by(model.id).limit(limit + 1)))
         return ([_resource_dict(session, scope_type, row) for row in rows[:limit]],
                 rows[limit - 1].id if len(rows) > limit else None)
+
+
+def list_budget_alerts(store, actor, limit=20, cursor=None):
+    """Return durable threshold notices within the management session's scope."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ValueError("Invalid alert list limit")
+    role = actor.get("role")
+    if role not in ("user", "tenant_admin", "platform_admin"):
+        raise PermissionError("Unknown management role")
+    with Session(store.engine) as session:
+        query = select(BudgetAlert)
+        if role != "platform_admin":
+            tenant_id = actor["tenant_id"]
+            account_id = actor["account_id"]
+            if role == "tenant_admin":
+                account_ids = select(Account.id).where(Account.tenant_id == tenant_id)
+                key_ids = select(VirtualKey.id).join(
+                    Account, VirtualKey.account_id == Account.id).where(
+                        Account.tenant_id == tenant_id)
+                scope = or_(
+                    and_(BudgetAlert.scope_type == "tenant", BudgetAlert.scope_id == tenant_id),
+                    and_(BudgetAlert.scope_type == "account",
+                         BudgetAlert.scope_id.in_(account_ids)),
+                    and_(BudgetAlert.scope_type == "key", BudgetAlert.scope_id.in_(key_ids)))
+            else:
+                key_ids = select(VirtualKey.id).where(VirtualKey.account_id == account_id)
+                scope = or_(
+                    and_(BudgetAlert.scope_type == "tenant", BudgetAlert.scope_id == tenant_id),
+                    and_(BudgetAlert.scope_type == "account", BudgetAlert.scope_id == account_id),
+                    and_(BudgetAlert.scope_type == "key", BudgetAlert.scope_id.in_(key_ids)))
+            query = query.where(scope)
+        if cursor:
+            anchor = session.scalar(query.where(BudgetAlert.id == cursor))
+            if anchor is None:
+                raise ValueError("Invalid alert cursor")
+            query = query.where(or_(BudgetAlert.created_at < anchor.created_at,
+                                    and_(BudgetAlert.created_at == anchor.created_at,
+                                         BudgetAlert.id < anchor.id)))
+        rows = list(session.scalars(query.order_by(BudgetAlert.created_at.desc(),
+                                                   BudgetAlert.id.desc()).limit(limit + 1)))
+        data = []
+        for row in rows[:limit]:
+            item = {"id": row.id, "code": "budget_exceeded", "scope_type": row.scope_type,
+                    "scope_id": row.scope_id, "period_start": _utc_timestamp(row.period_start),
+                    "period_end": _utc_timestamp(row.period_end),
+                    "created_at": _utc_timestamp(row.created_at)}
+            if role != "user" or row.scope_type != "tenant":
+                item.update({"policy_revision": row.policy_revision, "currency": row.currency,
+                             "limit": row.limit_amount, "spent": row.spent_amount,
+                             "held": row.held_amount, "requested": row.requested_amount})
+            data.append(item)
+        return data, rows[limit - 1].id if len(rows) > limit else None
 
 
 def set_budget_policy(store, scope_type: str, scope_id: str, mode: str,

@@ -21,7 +21,7 @@ from gateway.store import (BillingConfigurationError, BudgetConfigurationError,
                            BudgetExceeded, BudgetSubjectUnavailable, IdempotencyConflict,
                            RevisionConflict, Store)
 from gateway.billing import billing_summary
-from gateway.budget import (get_budget_resource, list_budget_resources,
+from gateway.budget import (get_budget_resource, list_budget_alerts, list_budget_resources,
                             set_budget_policy, valid_output_cap)
 from gateway.errors import openai_budget_error
 from gateway.recovery import recovery_loop, start_heartbeat, stop_heartbeat
@@ -248,6 +248,26 @@ async def admin_accounts(request: Request, limit: int = 20, cursor: str = ""):
 @app.get("/admin/v1/keys")
 async def admin_keys(request: Request, limit: int = 20, cursor: str = "", account_id: str = ""):
     return await admin_resource_list(request, "key", limit, cursor, account_id)
+
+
+@app.get("/admin/v1/budget-alerts")
+async def admin_budget_alerts(request: Request, limit: int = 20, cursor: str = ""):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    try:
+        rows, next_cursor = await run_in_threadpool(
+            list_budget_alerts, store, identity, limit, cursor or None)
+    except PermissionError:
+        return admin_error(403, "forbidden", "Management role required")
+    except ValueError:
+        return admin_error(400, "invalid_request", "Invalid alert limit or cursor")
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Budget alert store unavailable")
+    return {"data": rows, "next_cursor": next_cursor}
 
 
 async def admin_patch_budget(request: Request, scope_type: str, scope_id: str,
