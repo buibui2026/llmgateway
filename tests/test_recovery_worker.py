@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from gateway.app import app, get_store, lifespan
-from gateway.store import AttemptFact, RequestFact, Store, utcnow
+from gateway.store import AttemptFact, Store, utcnow
 
 
 class RecoveryMigrationTests(unittest.TestCase):
@@ -25,14 +25,28 @@ class RecoveryMigrationTests(unittest.TestCase):
             subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0009_budget_admission"],
                            env=env, cwd=root, check=True, capture_output=True)
             store = Store(database_url, "p" * 32)
-            store.create_alias("coding-main")
-            tenant = store.create_tenant("upgrade")
-            account = store.create_account(tenant, "dev")
-            key = store.create_key(account, "upgrade", ["coding-main"])
+            # Seed through the 0009 schema: the current ORM contains columns added in 0011.
             with Session(store.engine) as session, session.begin():
-                session.add(RequestFact(id="req_upgrade", tenant_id=tenant, account_id=account,
-                                        key_id=key["id"], model_alias="coding-main"))
-                session.flush()
+                session.execute(text("INSERT INTO tenants (id, name, status) "
+                                     "VALUES ('ten_upgrade', 'upgrade', 'active')"))
+                session.execute(text("INSERT INTO accounts (id, tenant_id, name, status) "
+                                     "VALUES ('acc_upgrade', 'ten_upgrade', 'dev', 'active')"))
+                session.execute(text("INSERT INTO model_aliases (id, status) "
+                                     "VALUES ('coding-main', 'active')"))
+                session.execute(text("INSERT INTO virtual_keys "
+                                     "(id, account_id, name, prefix, digest, status, created_at) "
+                                     "VALUES ('key_upgrade', 'acc_upgrade', 'upgrade', 'gw_', "
+                                     "'legacy-digest', 'active', :created_at)"),
+                                {"created_at": utcnow()})
+                session.execute(text("INSERT INTO request_facts "
+                                     "(id, tenant_id, account_id, key_id, model_alias, status, created_at) "
+                                     "VALUES ('req_upgrade', 'ten_upgrade', 'acc_upgrade', "
+                                     "'key_upgrade', 'coding-main', 'started', :created_at)"),
+                                {"created_at": utcnow()})
+                session.execute(text("INSERT INTO audit_events "
+                                     "(id, subject_id, action, created_at) "
+                                     "VALUES ('aud_upgrade', 'ten_upgrade', 'tenant.created', :created_at)"),
+                                {"created_at": utcnow()})
                 session.execute(text("INSERT INTO attempt_facts "
                                      "(id, request_id, upstream_model, status, usage_status, created_at) "
                                      "VALUES (:id, :request_id, :model, :status, :usage_status, :created_at)"),
@@ -43,6 +57,15 @@ class RecoveryMigrationTests(unittest.TestCase):
             with Session(store.engine) as session:
                 attempt = session.get(AttemptFact, "att_upgrade")
                 self.assertEqual(attempt.last_activity_at, attempt.created_at)
+                for table, row_id in (("tenants", "ten_upgrade"),
+                                      ("accounts", "acc_upgrade"),
+                                      ("virtual_keys", "key_upgrade")):
+                    self.assertEqual(session.execute(text(
+                        f"SELECT revision FROM {table} WHERE id = :id"),
+                        {"id": row_id}).scalar_one(), 1)
+                self.assertIsNone(session.execute(text(
+                    "SELECT actor_account_id FROM audit_events WHERE id = 'aud_upgrade'"
+                )).scalar_one())
             store.engine.dispose()
 
 

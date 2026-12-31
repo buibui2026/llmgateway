@@ -6,18 +6,18 @@ D1 的范围和契约已获确认，D2 的 OpenCode 本地工具闭环已通过�
 
 | 工作项 | 已落地 | 尚缺 |
 | --- | --- | --- |
-| W1.01 身份 | 数据库中的 Tenant、Account 与启停状态；账户用户密码哈希、持久会话、HttpOnly Cookie、登出 CSRF 校验 | 租户及平台管理员角色、完整管理 API、登录限流与生产安全验证 |
+| W1.01 身份 | 数据库中的 Tenant、Account 与启停状态；用户、租户管理员、平台管理员角色；密码哈希、持久会话、HttpOnly Cookie、登出及预算修改 CSRF 校验 | 完整管理 API、登录限流与生产安全验证 |
 | W1.02 虚拟 Key | 只保存带 pepper 的 HMAC 摘要与显示前缀；到期、吊销、轮换；账户会话可列出及创建 Key，创建使用持久幂等记录，明文只在首次创建响应返回 | 管理端轮换、撤销与修改接口，跨实例并发及吊销时效验证 |
 | W1.03 模型授权 | Key 与模型别名的显式授权，`/v1/models` 按 Key 过滤，未授权模型调用出站前拒绝；账户新 Key 仅能继承本账户已有有效 Key 的模型范围 | 租户层授权、控制台、完整权限审计 |
 | W3.01 请求事实 | 出站前在数据库保存请求和尝试、价格版本；完成后记录状态和原始 usage。缺失或不完整用量进入 pending；请求心跳保护活跃长请求，服务后台将超龄 started 尝试收敛为 incomplete/pending，迟到用量可补记 | 持久缓冲及待核对人工流程 |
 | W3.02 计价与账本 | 独立价格版本、互斥 Token 类别计价、12 位半偶数舍入；价格时间窗按模型和请求开始时间选择并固定版本；DeepSeek CNY 成本价及元旦时段在隔离 PostgreSQL 复算，四路线真实 usage 在临时库按核对时档位入账 | 持久化业务库价格发布、供应方账单对账和冲正管理流程 |
-| W3.03 预算准入 | 可选开启：租户显式日/月限额，账户及 Key 可继承或设独立限额；按账本已入账金额和在途输出预估金额准入，出站前返回 `budget_exceeded`；终态及后台异常恢复释放占用；拒绝告警事件按策略版本和账期去重并写日志；PostgreSQL 并发准入及真实 DeepSeek 有限额调用通过 | 用户通知渠道、受授权管理 API 和服务器验收 |
+| W3.03 预算准入 | 可选开启：租户显式日/月限额，账户及 Key 可继承或设独立限额；按账本已入账金额和在途输出预估金额准入，出站前返回 `budget_exceeded`；终态及后台异常恢复释放占用；拒绝告警事件按策略版本和账期去重并写日志；角色限定的预算修改、资源版本冲突及跨租户拒绝已通过本地测试；PostgreSQL 并发准入及真实 DeepSeek 有限额调用通过 | 用户通知渠道、服务器验收及完整管理界面 |
 | W3.04 消费汇总 | 内部函数和账户会话 API 按币种、Key 汇总账本；账户范围内查询请求列表和明细 | 时间及模型筛选、导出、管理员跨账户视图与前端 |
 | W2 Chat 路线 | 数据库模式由别名选择 OpenAI Chat 渠道、真实模型、地址及凭证环境变量；DeepSeek 基本文本、正常 SSE、单函数两轮往返已通过，D2 OpenCode 文件工具闭环通过 | 能力匹配、多候选优先级、完整参数矩阵及新增供应商验证 |
 | W2 Messages 原生及 Chat 桥接 | `/v1/messages` 的 x-api-key/Bearer 虚拟 Key、渠道出站、文本、SSE、工具内容块往返及独立用量归一化；Chat → Messages 的文本、流式及单函数两轮映射均通过 DeepSeek 本地真实调用 | 完整参数矩阵、取消/背压、复杂分片及真实应用专项验证 |
 | W2 Responses 原生路线 | `/v1/responses` 的 Key 授权、文本、函数调用结果回传、SSE 终态及独立用量归一化通过 DeepSeek 本地真实调用 | 完整参数矩阵、复杂流事件与真实应用专项验证 |
 
-数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本与预算规则见 [`gateway/billing.py`](../gateway/billing.py)、[`gateway/budget.py`](../gateway/budget.py)；迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)、[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)、[`0007 渠道路由`](../migrations/versions/0007_channels_routes.py)、[`0008 Messages 协议`](../migrations/versions/0008_messages_protocol.py)、[`0009 预算准入`](../migrations/versions/0009_budget_admission.py)及[`0010 告警与恢复`](../migrations/versions/0010_budget_alerts_recovery.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；已在本机 PostgreSQL 16 临时容器完成 0010 迁移、三入口账务、预算并发及告警去重路径检查，`alembic check` 无待迁移变更。
+数据库模型见 [`gateway/store.py`](../gateway/store.py)，账本与预算规则见 [`gateway/billing.py`](../gateway/billing.py)、[`gateway/budget.py`](../gateway/budget.py)；迁移见 [`0001 身份与事实`](../migrations/versions/0001_identity_facts.py)、[`0002 账本`](../migrations/versions/0002_billing.py)、[`0003 请求价格快照`](../migrations/versions/0003_request_price_snapshot.py)、[`0004 管理会话`](../migrations/versions/0004_admin_sessions.py)、[`0005 Key 创建幂等`](../migrations/versions/0005_key_creation_requests.py)、[`0006 价格时间窗`](../migrations/versions/0006_price_schedules.py)、[`0007 渠道路由`](../migrations/versions/0007_channels_routes.py)、[`0008 Messages 协议`](../migrations/versions/0008_messages_protocol.py)、[`0009 预算准入`](../migrations/versions/0009_budget_admission.py)、[`0010 告警与恢复`](../migrations/versions/0010_budget_alerts_recovery.py)及[`0011 预算管理`](../migrations/versions/0011_budget_management.py)。PostgreSQL 使用 `postgresql+psycopg://...` 连接，密码通过本地环境或密钥管理提供。自动化测试使用临时 SQLite 文件；本机 PostgreSQL 16 临时容器已验证账务、预算并发及告警去重路径。
 
 账本由内部 `apply_usage_event` 接收服务端可信的请求与尝试 ID，核对其租户、账户、Key、别名和真实模型。事件 ID 绑定唯一上游尝试，同一版本相同内容可重放，冲突内容会拒绝；高版本以新旧金额差额写入不可变账本行。缺用量事件保留 `pending`，确认后再入账。账户汇总直接加总账本差额。数据库模式设置三个价格变量后，Chat、Messages 和 Responses 调用按各自 usage 结构生成事件；Messages 的普通输入、缓存读、缓存写和输出计数独立，Responses 的普通输入从总输入扣除缓存读写。缺失数量、未支持的服务器工具或缓存写细分、所需价类缺失时不计金额，保留待核对。未设置价格变量时，仍只保存原始 usage，不生成账本事件。真实调用前需核对当时价格与渠道时间规则；临时库的价格快照不能替代业务库发布。
 
@@ -38,7 +38,17 @@ uv run python scripts/set_budget_policy.py --scope-type account --scope-id acc_.
 
 预算拒绝后会在独立事务中写入一条 `budget_alerts` 事件，同一范围、策略版本和账期只保留首条，并向服务日志写一条告警。受信任的数据库操作者可运行 `uv run python scripts/show_budget_alerts.py --scope-id ten_...` 查看；事件仅含 ID、币种与金额，不含请求正文和密钥。当前没有邮件、消息或控制台通知渠道。
 
-预算是阈值控制：输入费用、上游超出输出上限、迟到用量和账本修正可能使最终金额超过限额。当前没有用户侧预算管理 API；手动操作命令只能由受信任的数据库操作者使用。生产启用前还需复核价格日历及异常恢复方案。
+预算是阈值控制：输入费用、上游超出输出上限、迟到用量和账本修正可能使最终金额超过限额。生产启用前还需复核价格日历及异常恢复方案。预算管理 API 使用管理员会话：平台管理员可修改租户、账户和 Key；租户管理员可修改本租户账户和 Key；普通用户只能读取自己账户及 Key 的预算。跨租户修改返回 404，版本冲突返回 409，修改必须携带会话 CSRF token。租户预算必须为 `limited`；未配置预算的历史租户在列表中显示 `budget: null`，开启预算准入前必须补齐。示例请求：
+
+```http
+PATCH /admin/v1/tenants/ten_... HTTP/1.1
+X-CSRF-Token: <session-csrf-token>
+Content-Type: application/json
+
+{"revision":1,"budget":{"mode":"limited","currency":"CNY","limit":"10","period":"daily","timezone":"Asia/Shanghai"}}
+```
+
+`GET /admin/v1/tenants` 只限平台管理员；`GET /admin/v1/accounts`、`GET /admin/v1/keys` 按会话角色限制范围，支持 `limit` 和 `cursor`。账户及 Key 可提交 `{"mode":"inherit"}`。资源 `revision` 随预算修改递增；操作者账户 ID 写入预算审计记录。角色由受信任的本机操作者创建，不能通过公开 API 自行提升。
 
 ## 本地数据库模式
 
@@ -109,11 +119,12 @@ uv run python scripts/grant_chat_model.py --key-id key_... --alias coding-respon
 
 ```sh
 uv run python scripts/create_admin_user.py --account-id acc_... --username local-user --password-file /path/to/local/password.txt
+# 管理员由受信任的数据库操作者指定角色：--role tenant_admin 或 --role platform_admin
 export GATEWAY_ADMIN_COOKIE_SECURE=0
 uv run python scripts/run_local_gateway.py --credential-file /path/to/local/deepseek.env
 ```
 
-`GATEWAY_ADMIN_COOKIE_SECURE=0` 只适用于本机 HTTP 回环地址；默认值为 `1`，要求 HTTPS 才发送管理 Cookie。登录接口为 `POST /admin/v1/session`，提交 JSON `username` 和 `password`，响应提供账户身份与 CSRF token；`GET /admin/v1/session` 可读取会话，`DELETE` 需 `X-CSRF-Token`。`GET /admin/v1/keys` 只列当前账户 Key；`POST /admin/v1/keys` 提交 `name` 与 `allowed_models`，并携带 `X-CSRF-Token` 和 `Idempotency-Key`，仅首次创建响应包含 Key 明文。账户只能从已有有效 Key 的模型授权范围内签发新 Key，初始授权仍由本机初始化脚本提供。`GET /admin/v1/usage/summary?currency=CNY` 返回当前账户的金额、待核对次数及按 Key 分类的 Token/金额；`GET /admin/v1/requests` 和 `GET /admin/v1/requests/{id}` 仅查当前账户。推理 Key 不能作为管理会话。当前只允许账户用户角色；租户及平台管理员、完整 Key 生命周期 API 尚未实现。
+`GATEWAY_ADMIN_COOKIE_SECURE=0` 只适用于本机 HTTP 回环地址；默认值为 `1`，要求 HTTPS 才发送管理 Cookie。登录接口为 `POST /admin/v1/session`，提交 JSON `username` 和 `password`，响应提供账户身份与 CSRF token；`GET /admin/v1/session` 可读取会话，`DELETE` 需 `X-CSRF-Token`。`GET /admin/v1/keys` 按角色列出授权范围内 Key；`POST /admin/v1/keys` 当前仍只给会话所属账户签发，提交 `name` 与 `allowed_models`，并携带 `X-CSRF-Token` 和 `Idempotency-Key`，仅首次创建响应包含 Key 明文。账户只能从已有有效 Key 的模型授权范围内签发新 Key，初始授权仍由本机初始化脚本提供。`GET /admin/v1/usage/summary?currency=CNY` 返回当前会话账户的金额、待核对次数及按 Key 分类的 Token/金额；`GET /admin/v1/requests` 和 `GET /admin/v1/requests/{id}` 仅查当前会话账户。推理 Key 不能作为管理会话。管理员跨账户消费视图与完整 Key 生命周期 API 尚未实现。
 
 本地合成计费测试通过内部 `create_price_version` 建立账户价与供应方成本价，并设置 `GATEWAY_BILLING_PRICE_VERSION`、`GATEWAY_PROVIDER_PRICE_VERSION`、`GATEWAY_BILLING_CURRENCY`。这三个变量须同时设置，且引用数据库中同币种的版本；版本缺失时请求在上游调用前返回 503。新增的时间窗模式设置 `GATEWAY_PRICE_SCHEDULE_MODE=1`，清空上述三个静态变量，然后依据已发布的模型、币种、档位及生效区间选择价格；空窗或静态/时间窗混用均在出站前拒绝。用户确认 DeepSeek 账户以 CNY 按实际成本价计费；公开价格和日期依据见[DeepSeek 价格说明](pricing-deepseek.md)。隔离测试已复算，尚未发布到持久化业务库。`billing_summary` 是内部函数，调用方负责账户授权；本机命令以数据库操作者身份运行。
 
@@ -137,8 +148,8 @@ uv run python scripts/smoke_real_chat_billing.py --credential-file /path/to/loca
 
 2026-12-31 UTC 使用终端隐藏输入的 DeepSeek 凭证，按当时空闲时段 CNY 参考价运行 [`smoke_real_deepseek_routes.py`](../scripts/smoke_real_deepseek_routes.py) 的 `basic`、`stream`、`tools` 三阶段：四路线基本文本和正常 SSE 各通过 4 次，单函数工具调用及结果回传通过 8 次；16 次请求均 HTTP 200、尝试 completed、usage confirmed、账本已确认。详细范围、阶段金额与复现命令见[四路线真实调用记录](evidence/deepseek-four-routes-2026-12-31.md)。每阶段独立使用一次性数据库和 ¥0.02 日限额；该证据不代表业务库价格发布、供应方账单对账或完整应用验收。
 
-同日使用 PostgreSQL 16 临时 Docker 容器及独立的 `llmgateway_test` 数据库运行 [`smoke_postgres.py`](../scripts/smoke_postgres.py)：Alembic 升级、账户会话、Key 签发、价格时间窗、异常恢复、迟到用量补记和重放均通过；按当前 DeepSeek CNY 公开价与元旦假期，用合成 Token 快照复算高峰 ¥10.04、空闲 ¥5.02，账户合计 ¥15.06。另通过本地审核文件发布 33 个短期窗口，重跑后仍为 33 个。本次新增 0010 迁移及同租户两请求并发预算检查：限额只容一次输出预留时恰好放行一个，重复拒绝告警去重，心跳刷新后不回收活跃请求，终态释放占用。`alembic check` 无待迁移变更。该脚本要求 `GATEWAY_DATABASE_URL` 指向名称以 `_test` 结尾的 PostgreSQL 专用库；会插入测试数据，不能指向业务库。联调容器在验证后删除。
+同日使用 PostgreSQL 16 临时 Docker 容器及独立的 `llmgateway_test` 数据库运行 [`smoke_postgres.py`](../scripts/smoke_postgres.py)：Alembic 升级、账户会话、Key 签发、价格时间窗、异常恢复、迟到用量补记和重放均通过；按当前 DeepSeek CNY 公开价与元旦假期，用合成 Token 快照复算高峰 ¥10.04、空闲 ¥5.02，账户合计 ¥15.06。另通过本地审核文件发布 33 个短期窗口，重跑后仍为 33 个。0010 迁移及同租户两请求并发预算检查：限额只容一次输出预留时恰好放行一个，重复拒绝告警去重，心跳刷新后不回收活跃请求，终态释放占用。新增 0011 后又在临时 PostgreSQL 16 数据库重跑该脚本及 `alembic check`，均通过。该脚本要求 `GATEWAY_DATABASE_URL` 指向名称以 `_test` 结尾的 PostgreSQL 专用库；会插入测试数据，不能指向业务库。联调容器在验证后删除。预算管理验证范围见[本地证据](evidence/budget-management-2026-12-31.md)。
 
 ## 验证与下一段工作
 
-运行 `uv run python -m unittest discover -s tests -v`。49 个本地测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移及旧尝试数据回填、请求与尝试记录、四路线基本文本/SSE/工具、预算拦截零上游调用，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；价格时间窗边界、空窗拒绝、预算继承/在途/日界、告警去重及后台恢复另有用例。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段补用户通知渠道、受授权预算管理入口，并在持久化业务库发布经复核的 CNY 成本价与完整日期窗口。
+运行 `uv run python -m unittest discover -s tests -v`。50 个本地测试用假上游验证未授权 Key 无上游请求、租户隔离、Key 生命周期、数据库迁移及旧尝试数据回填、请求与尝试记录、四路线基本文本/SSE/工具、预算拦截零上游调用，以及“登录 → 签发 Key → 推理 → 查账”的账户路径、CSRF、幂等和跨租户拒绝；新增用例验证预算管理角色、资源版本冲突、操作者审计和修改后的准入效果。[D1 合成样本](../examples/contracts/d1.json)验证开发机 Key ¥0.0074、CI Key ¥0.0018、账户合计 ¥0.0092、1 次待核对，以及重放、补记和负差额修正。下一段补用户通知渠道，并在持久化业务库发布经复核的 CNY 成本价与完整日期窗口。

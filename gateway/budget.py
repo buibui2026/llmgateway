@@ -11,9 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from gateway.billing import price_usage
-from gateway.store import (Account, AuditEvent, BudgetAlert, BudgetConfigurationError,
-                           BudgetExceeded, BudgetPolicy, BudgetReservation, LedgerEntry, PriceVersion,
-                           Tenant, VirtualKey, new_id, utcnow)
+from gateway.store import (Account, AdminCredential, AuditEvent, BudgetAlert, BudgetConfigurationError,
+                           BudgetExceeded, BudgetPolicy, BudgetReservation, BudgetSubjectUnavailable, KeyGrant,
+                           LedgerEntry, PriceVersion, RevisionConflict, Tenant, VirtualKey,
+                           new_id, utcnow)
 
 MAX_OUTPUT_TOKENS = 10000000
 logger = logging.getLogger(__name__)
@@ -23,8 +24,105 @@ def valid_output_cap(value):
     return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_OUTPUT_TOKENS
 
 
+def _subject_tenant(session, scope_type, subject):
+    if scope_type == "tenant":
+        return subject.id
+    if scope_type == "account":
+        return subject.tenant_id
+    account = session.get(Account, subject.account_id)
+    return account.tenant_id if account else None
+
+
+def _allowed(session, scope_type, subject, actor, write=False):
+    if actor is None:
+        return True
+    role = actor.get("role")
+    if role == "platform_admin":
+        return True
+    tenant_id = _subject_tenant(session, scope_type, subject)
+    if role == "tenant_admin":
+        return (scope_type != "tenant" or not write) and tenant_id == actor.get("tenant_id")
+    if role == "user" and not write:
+        return (scope_type == "account" and subject.id == actor.get("account_id")
+                or scope_type == "key" and subject.account_id == actor.get("account_id"))
+    return False
+
+
+def _policy_dict(policy, scope_type):
+    if policy is None:
+        return None if scope_type == "tenant" else {"mode": "inherit"}
+    if policy.mode == "inherit":
+        return {"mode": "inherit"}
+    return {"mode": "limited", "currency": policy.currency,
+            "limit": policy.limit_amount, "period": policy.period,
+            "timezone": policy.timezone}
+
+
+def _resource_dict(session, scope_type, subject):
+    policy = session.scalar(select(BudgetPolicy).where(
+        BudgetPolicy.scope_type == scope_type, BudgetPolicy.scope_id == subject.id))
+    result = {"id": subject.id, "revision": subject.revision,
+              "status": subject.status, "budget": _policy_dict(policy, scope_type)}
+    if scope_type == "tenant":
+        result["name"] = subject.name
+    elif scope_type == "account":
+        credential = session.get(AdminCredential, subject.id)
+        result.update({"name": subject.name, "tenant_id": subject.tenant_id,
+                       "username": credential.username if credential else None,
+                       "role": credential.role if credential else None})
+    else:
+        result.update({"name": subject.name, "account_id": subject.account_id,
+                       "prefix": subject.prefix, "expires_at": subject.expires_at,
+                       "allowed_models": sorted(session.scalars(select(KeyGrant.alias_id).where(
+                           KeyGrant.key_id == subject.id)))})
+    return result
+
+
+def get_budget_resource(store, scope_type, scope_id, actor):
+    model = {"tenant": Tenant, "account": Account, "key": VirtualKey}[scope_type]
+    with Session(store.engine) as session:
+        subject = session.get(model, scope_id)
+        if subject is None or not _allowed(session, scope_type, subject, actor):
+            return None
+        return _resource_dict(session, scope_type, subject)
+
+
+def list_budget_resources(store, scope_type, actor, limit=20, cursor=None, account_id=None):
+    if not 1 <= limit <= 100 or scope_type not in ("tenant", "account", "key"):
+        raise ValueError("Invalid budget resource list")
+    role = actor.get("role")
+    if role not in ("user", "tenant_admin", "platform_admin"):
+        raise PermissionError("Unknown management role")
+    if scope_type == "tenant" and role != "platform_admin":
+        raise PermissionError("Platform role required")
+    model = {"tenant": Tenant, "account": Account, "key": VirtualKey}[scope_type]
+    with Session(store.engine) as session:
+        query = select(model)
+        if scope_type == "account":
+            if role == "tenant_admin":
+                query = query.where(Account.tenant_id == actor["tenant_id"])
+            elif role == "user":
+                query = query.where(Account.id == actor["account_id"])
+        elif scope_type == "key":
+            if role == "tenant_admin":
+                query = query.join(Account, VirtualKey.account_id == Account.id).where(
+                    Account.tenant_id == actor["tenant_id"])
+            elif role == "user":
+                query = query.where(VirtualKey.account_id == actor["account_id"])
+            if account_id:
+                query = query.where(VirtualKey.account_id == account_id)
+        if cursor:
+            if session.scalar(query.where(model.id == cursor).with_only_columns(model.id)) is None:
+                raise ValueError("Invalid resource cursor")
+            query = query.where(model.id > cursor)
+        rows = list(session.scalars(query.order_by(model.id).limit(limit + 1)))
+        return ([_resource_dict(session, scope_type, row) for row in rows[:limit]],
+                rows[limit - 1].id if len(rows) > limit else None)
+
+
 def set_budget_policy(store, scope_type: str, scope_id: str, mode: str,
-                      currency=None, limit_amount=None, period=None, tz_name=None):
+                      currency=None, limit_amount=None, period=None, tz_name=None,
+                      expected_revision=None, actor=None):
     if scope_type not in ("tenant", "account", "key") or mode not in ("limited", "inherit"):
         raise ValueError("Invalid budget scope or mode")
     if scope_type == "tenant" and mode != "limited":
@@ -47,7 +145,15 @@ def set_budget_policy(store, scope_type: str, scope_id: str, mode: str,
     with Session(store.engine) as session, session.begin():
         subject = session.get(model, scope_id, with_for_update=True)
         if subject is None or subject.status != "active":
-            raise ValueError("Active budget subject required")
+            raise BudgetSubjectUnavailable("Active budget subject required")
+        if not _allowed(session, scope_type, subject, actor, write=True):
+            raise PermissionError("Budget subject outside administrator scope")
+        if expected_revision is not None:
+            if (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
+                    or expected_revision < 1):
+                raise ValueError("Invalid revision")
+            if subject.revision != expected_revision:
+                raise RevisionConflict("Budget subject revision changed")
         policy = session.scalar(select(BudgetPolicy).where(
             BudgetPolicy.scope_type == scope_type, BudgetPolicy.scope_id == scope_id).with_for_update())
         if policy is None:
@@ -63,7 +169,9 @@ def set_budget_policy(store, scope_type: str, scope_id: str, mode: str,
             policy.timezone = tz_name
             policy.revision += 1
             policy.updated_at = utcnow()
-        session.add(AuditEvent(id=new_id("aud"), subject_id=scope_id, action="budget.policy_set"))
+        subject.revision += 1
+        session.add(AuditEvent(id=new_id("aud"), subject_id=scope_id, action="budget.policy_set",
+                               actor_account_id=actor["account_id"] if actor else None))
         return policy.id
 
 

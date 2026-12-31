@@ -34,6 +34,14 @@ class BudgetConfigurationError(ValueError):
     pass
 
 
+class RevisionConflict(ValueError):
+    pass
+
+
+class BudgetSubjectUnavailable(ValueError):
+    pass
+
+
 class BudgetExceeded(ValueError):
     def __init__(self, scope_type, scope_id, policy_revision, currency, limit_amount,
                  spent_amount, held_amount, requested_amount, period_start, period_end):
@@ -59,6 +67,7 @@ class Tenant(Base):
     id: Mapped[str] = mapped_column(String(48), primary_key=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class Account(Base):
@@ -67,6 +76,7 @@ class Account(Base):
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class AdminCredential(Base):
@@ -122,6 +132,7 @@ class VirtualKey(Base):
     prefix: Mapped[str] = mapped_column(String(20), nullable=False)
     digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -182,6 +193,7 @@ class AuditEvent(Base):
     id: Mapped[str] = mapped_column(String(48), primary_key=True)
     subject_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
     action: Mapped[str] = mapped_column(String(48), nullable=False)
+    actor_account_id: Mapped[Optional[str]] = mapped_column(String(48))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -302,8 +314,10 @@ class Store:
     def _digest(self, plaintext: str) -> str:
         return hmac.new(self.pepper, plaintext.encode(), hashlib.sha256).hexdigest()
 
-    def create_admin_user(self, account_id: str, username: str, password: str) -> None:
-        if not username or len(username) > 200 or len(password) < 12:
+    def create_admin_user(self, account_id: str, username: str, password: str,
+                          role: str = "user") -> None:
+        if (not username or len(username) > 200 or len(password) < 12
+                or role not in ("user", "tenant_admin", "platform_admin")):
             raise ValueError("Username and password of at least 12 characters required")
         salt = secrets.token_bytes(16)
         digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1).hex()
@@ -314,7 +328,7 @@ class Store:
             tenant = session.get(Tenant, account.tenant_id)
             if tenant is None or tenant.status != "active":
                 raise ValueError("Active tenant required")
-            session.add(AdminCredential(account_id=account_id, username=username, role="user",
+            session.add(AdminCredential(account_id=account_id, username=username, role=role,
                                         password_salt=salt.hex(), password_hash=digest))
             session.add(AuditEvent(id=new_id("aud"), subject_id=account_id, action="admin.user_created"))
 
@@ -545,6 +559,7 @@ class Store:
             if session.get(KeyGrant, (key_id, alias)) is not None:
                 return False
             session.add(KeyGrant(key_id=key_id, alias_id=alias))
+            key.revision += 1
             session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.model_granted"))
             return True
 
@@ -645,6 +660,7 @@ class Store:
             if key is None:
                 raise ValueError("Key not found")
             key.status = "revoked"
+            key.revision += 1
             session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.revoked"))
 
     def rotate_key(self, key_id: str) -> Dict[str, str]:
@@ -654,6 +670,7 @@ class Store:
                 raise ValueError("Active key required")
             aliases = list(session.scalars(select(KeyGrant.alias_id).where(KeyGrant.key_id == key_id)))
             key.status = "revoked"
+            key.revision += 1
             session.add(AuditEvent(id=new_id("aud"), subject_id=key_id, action="key.rotated"))
             return self._insert_key(session, key.account_id, key.name, aliases, key.expires_at)
 

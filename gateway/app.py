@@ -18,9 +18,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from gateway.store import (BillingConfigurationError, BudgetConfigurationError,
-                           BudgetExceeded, IdempotencyConflict, Store)
+                           BudgetExceeded, BudgetSubjectUnavailable, IdempotencyConflict,
+                           RevisionConflict, Store)
 from gateway.billing import billing_summary
-from gateway.budget import valid_output_cap
+from gateway.budget import (get_budget_resource, list_budget_resources,
+                            set_budget_policy, valid_output_cap)
 from gateway.errors import openai_budget_error
 from gateway.recovery import recovery_loop, start_heartbeat, stop_heartbeat
 
@@ -212,8 +214,8 @@ async def admin_usage_summary(request: Request, currency: str = "", account_id: 
                                           "pending_attempt_count", "buckets")}
 
 
-@app.get("/admin/v1/keys")
-async def admin_keys(request: Request):
+async def admin_resource_list(request: Request, scope_type: str, limit: int,
+                              cursor: str, account_id: str = ""):
     store = admin_store()
     if store is None:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
@@ -221,10 +223,97 @@ async def admin_keys(request: Request):
     if error is not None:
         return error
     try:
-        keys = await run_in_threadpool(store.list_account_keys, identity["account_id"])
+        rows, next_cursor = await run_in_threadpool(
+            list_budget_resources, store, scope_type, identity, limit, cursor or None,
+            account_id or None)
+    except PermissionError:
+        return admin_error(403, "forbidden", "Management role required")
+    except ValueError:
+        return admin_error(400, "invalid_request", "Invalid list limit or cursor")
     except SQLAlchemyError:
-        return admin_error(503, "gateway_unavailable", "Key store unavailable")
-    return {"data": keys, "next_cursor": None}
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    return {"data": rows, "next_cursor": next_cursor}
+
+
+@app.get("/admin/v1/tenants")
+async def admin_tenants(request: Request, limit: int = 20, cursor: str = ""):
+    return await admin_resource_list(request, "tenant", limit, cursor)
+
+
+@app.get("/admin/v1/accounts")
+async def admin_accounts(request: Request, limit: int = 20, cursor: str = ""):
+    return await admin_resource_list(request, "account", limit, cursor)
+
+
+@app.get("/admin/v1/keys")
+async def admin_keys(request: Request, limit: int = 20, cursor: str = "", account_id: str = ""):
+    return await admin_resource_list(request, "key", limit, cursor, account_id)
+
+
+async def admin_patch_budget(request: Request, scope_type: str, scope_id: str,
+                             x_csrf_token: str):
+    store = admin_store()
+    if store is None:
+        return admin_error(503, "gateway_unavailable", "Management store unavailable")
+    identity, error = await admin_identity(request, store)
+    if error is not None:
+        return error
+    if (identity["role"] not in ("tenant_admin", "platform_admin")
+            or scope_type == "tenant" and identity["role"] != "platform_admin"):
+        return admin_error(403, "forbidden", "Budget administrator role required")
+    if not secrets.compare_digest(x_csrf_token, identity["csrf_token"]):
+        return admin_error(403, "invalid_csrf", "Invalid CSRF token")
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return admin_error(400, "invalid_request", "Invalid JSON")
+    if (not isinstance(body, dict) or set(body) != {"revision", "budget"}
+            or isinstance(body["revision"], bool) or not isinstance(body["revision"], int)
+            or body["revision"] < 1 or not isinstance(body["budget"], dict)):
+        return admin_error(400, "invalid_request", "revision and budget are required")
+    budget = body["budget"]
+    if (budget.get("mode") == "limited" and
+            set(budget) == {"mode", "currency", "limit", "period", "timezone"}):
+        fields = (budget["currency"], budget["limit"], budget["period"], budget["timezone"])
+    elif budget == {"mode": "inherit"}:
+        fields = (None, None, None, None)
+    else:
+        return admin_error(400, "invalid_request", "Invalid budget policy")
+    try:
+        await run_in_threadpool(set_budget_policy, store, scope_type, scope_id,
+                                budget["mode"], *fields,
+                                expected_revision=body["revision"], actor=identity)
+        resource = await run_in_threadpool(get_budget_resource, store, scope_type,
+                                           scope_id, identity)
+    except RevisionConflict:
+        return admin_error(409, "revision_conflict", "Resource revision changed")
+    except PermissionError:
+        return admin_error(404, "not_found", "Resource not found")
+    except BudgetSubjectUnavailable:
+        return admin_error(404, "not_found", "Resource not found")
+    except ValueError:
+        return admin_error(400, "invalid_request", "Invalid budget policy")
+    except SQLAlchemyError:
+        return admin_error(503, "gateway_unavailable", "Budget store unavailable")
+    return resource if resource is not None else admin_error(404, "not_found", "Resource not found")
+
+
+@app.patch("/admin/v1/tenants/{tenant_id}")
+async def admin_patch_tenant(request: Request, tenant_id: str,
+                             x_csrf_token: str = Header(default="")):
+    return await admin_patch_budget(request, "tenant", tenant_id, x_csrf_token)
+
+
+@app.patch("/admin/v1/accounts/{account_id}")
+async def admin_patch_account(request: Request, account_id: str,
+                              x_csrf_token: str = Header(default="")):
+    return await admin_patch_budget(request, "account", account_id, x_csrf_token)
+
+
+@app.patch("/admin/v1/keys/{key_id}")
+async def admin_patch_key(request: Request, key_id: str,
+                          x_csrf_token: str = Header(default="")):
+    return await admin_patch_budget(request, "key", key_id, x_csrf_token)
 
 
 @app.post("/admin/v1/keys")

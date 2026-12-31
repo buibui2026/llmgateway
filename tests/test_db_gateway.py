@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from gateway.app import app, get_store
 from gateway.billing import billing_summary, create_price_version
 from gateway.budget import set_budget_policy
-from gateway.store import (AdminCredential, AdminSession, AttemptFact, LedgerEntry, ModelRoute,
+from gateway.store import (AdminCredential, AdminSession, AttemptFact, AuditEvent, LedgerEntry, ModelRoute,
                            RequestFact, Store, UsageEvent, utcnow)
 from tests.test_d2_gateway import FakeUpstream
 from http.server import ThreadingHTTPServer
@@ -91,6 +91,113 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.aclose()
+
+    async def test_budget_management_roles_revision_and_admission(self):
+        tenant = self.store.create_tenant("managed-budget")
+        platform_account = self.store.create_account(tenant, "platform")
+        admin_account = self.store.create_account(tenant, "tenant-admin")
+        user_account = self.store.create_account(tenant, "user")
+        own_key = self.store.create_key(user_account, "managed", ["coding-main"])
+        foreign_tenant = self.store.create_tenant("foreign-budget")
+        foreign_account = self.store.create_account(foreign_tenant, "foreign")
+        foreign_key = self.store.create_key(foreign_account, "foreign", ["coding-main"])
+        actors = {}
+        for role, account in (("platform_admin", platform_account),
+                              ("tenant_admin", admin_account), ("user", user_account)):
+            password = secrets.token_urlsafe(24)
+            username = f"{role}-{account}"
+            self.store.create_admin_user(account, username, password, role=role)
+            client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                       base_url="http://gateway")
+            login = await client.post("/admin/v1/session", json={
+                "username": username, "password": password})
+            self.assertEqual(login.status_code, 200)
+            self.assertEqual(login.json()["role"], role)
+            actors[role] = (client, login.json()["csrf_token"])
+        try:
+            platform, platform_csrf = actors["platform_admin"]
+            admin, admin_csrf = actors["tenant_admin"]
+            user, user_csrf = actors["user"]
+            tenants = await platform.get("/admin/v1/tenants?limit=1")
+            self.assertEqual(tenants.status_code, 200)
+            self.assertIsNotNone(tenants.json()["next_cursor"])
+            self.assertEqual((await admin.get("/admin/v1/tenants")).status_code, 403)
+            self.assertEqual((await user.get("/admin/v1/tenants")).status_code, 403)
+            self.assertEqual((await platform.get("/admin/v1/tenants?limit=101")).status_code, 400)
+            tenant_budget = {"mode": "limited", "currency": "CNY", "limit": "10",
+                             "period": "daily", "timezone": "Asia/Shanghai"}
+            tenant_url = f"/admin/v1/tenants/{tenant}"
+            self.assertEqual((await platform.patch(tenant_url, json={
+                "revision": 1, "budget": tenant_budget})).status_code, 403)
+            self.assertEqual((await admin.patch(tenant_url, json={
+                "revision": 1, "budget": tenant_budget}, headers={
+                "X-CSRF-Token": admin_csrf})).status_code, 403)
+            set_tenant = await platform.patch(tenant_url, json={
+                "revision": 1, "budget": tenant_budget}, headers={
+                "X-CSRF-Token": platform_csrf})
+            self.assertEqual(set_tenant.status_code, 200)
+            self.assertEqual(set_tenant.json()["revision"], 2)
+            self.assertEqual(set_tenant.json()["budget"], tenant_budget)
+            self.assertEqual((await platform.patch(tenant_url, json={
+                "revision": 1, "budget": tenant_budget}, headers={
+                "X-CSRF-Token": platform_csrf})).status_code, 409)
+            self.assertEqual((await platform.patch(tenant_url, json={
+                "revision": 2, "budget": {"mode": "inherit"}}, headers={
+                "X-CSRF-Token": platform_csrf})).status_code, 400)
+            accounts = await admin.get("/admin/v1/accounts")
+            self.assertEqual(accounts.status_code, 200)
+            self.assertNotIn(foreign_account, {row["id"] for row in accounts.json()["data"]})
+            self.assertEqual([row["id"] for row in (await user.get(
+                "/admin/v1/accounts")).json()["data"]], [user_account])
+            self.assertEqual((await admin.patch(f"/admin/v1/accounts/{foreign_account}",
+                json={"revision": 1, "budget": {"mode": "inherit"}}, headers={
+                "X-CSRF-Token": admin_csrf})).status_code, 404)
+            account_budget = await admin.patch(f"/admin/v1/accounts/{user_account}",
+                json={"revision": 1, "budget": {"mode": "inherit"}}, headers={
+                "X-CSRF-Token": admin_csrf})
+            self.assertEqual(account_budget.status_code, 200)
+            self.assertEqual(account_budget.json()["revision"], 2)
+            own_keys = await user.get("/admin/v1/keys")
+            self.assertEqual([row["id"] for row in own_keys.json()["data"]], [own_key["id"]])
+            admin_keys = await admin.get("/admin/v1/keys")
+            self.assertNotIn(foreign_key["id"], {row["id"] for row in admin_keys.json()["data"]})
+            self.assertEqual((await admin.get(f"/admin/v1/keys?account_id={foreign_account}"))
+                             .json()["data"], [])
+            self.assertEqual((await admin.get(f"/admin/v1/keys?cursor={foreign_key['id']}"))
+                             .status_code, 400)
+            self.assertEqual([row["id"] for row in (await platform.get(
+                f"/admin/v1/keys?account_id={foreign_account}"))
+                .json()["data"]], [foreign_key["id"]])
+            key_url = f"/admin/v1/keys/{own_key['id']}"
+            key_budget = {**tenant_budget, "limit": "0"}
+            self.assertEqual((await user.patch(key_url, json={
+                "revision": 1, "budget": key_budget}, headers={
+                "X-CSRF-Token": user_csrf})).status_code, 403)
+            self.assertEqual((await admin.patch(f"/admin/v1/keys/{foreign_key['id']}",
+                json={"revision": 1, "budget": key_budget}, headers={
+                "X-CSRF-Token": admin_csrf})).status_code, 404)
+            set_key = await admin.patch(key_url, json={"revision": 1,
+                "budget": key_budget}, headers={"X-CSRF-Token": admin_csrf})
+            self.assertEqual(set_key.status_code, 200)
+            self.assertEqual(set_key.json()["revision"], 2)
+            with Session(self.store.engine) as session:
+                actor_ids = list(session.scalars(select(AuditEvent.actor_account_id).where(
+                    AuditEvent.action == "budget.policy_set",
+                    AuditEvent.subject_id.in_((tenant, user_account, own_key["id"])))))
+            self.assertCountEqual(actor_ids, [platform_account, admin_account, admin_account])
+            os.environ["GATEWAY_BUDGET_MODE"] = "1"
+            try:
+                blocked = await self.client.post("/v1/chat/completions", json={
+                    "model": "coding-main", "messages": [{"role": "user", "content": "hello"}],
+                    "max_tokens": 10}, headers={"Authorization": f"Bearer {own_key['key']}"})
+                self.assertEqual(blocked.status_code, 429)
+                self.assertEqual(blocked.json()["error"]["code"], "budget_exceeded")
+                self.assertEqual(FakeUpstream.calls, [])
+            finally:
+                os.environ["GATEWAY_BUDGET_MODE"] = "0"
+        finally:
+            for client, _ in actors.values():
+                await client.aclose()
 
     async def test_budget_blocks_chat_before_upstream(self):
         tenant = self.store.create_tenant("chat-budget")
