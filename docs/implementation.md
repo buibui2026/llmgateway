@@ -75,7 +75,7 @@ set -a; source .env.pepper; source .env.db
 uv run python scripts/run_local_gateway.py --credential-file /path/to/local/deepseek.env
 ```
 
-OpenCode 在 `d2/` 目录运行，可沿用 [`d2/opencode.jsonc`](../d2/opencode.jsonc)。切换到 PostgreSQL 时应先执行同一 Alembic 迁移，再初始化数据。当前启动脚本固定监听本机回环地址，服务器部署入口、TLS、配置发布、Redis 限流和运维探针尚未完成。
+OpenCode 在 `d2/` 目录运行时使用其本机私人 JSON 配置；实际 `d2/opencode.jsonc` 被 Git 忽略，使用者自行填写网关地址和虚拟 Key，不属于服务仓库交付物。切换到 PostgreSQL 时应先执行同一 Alembic 迁移，再初始化数据。当前启动脚本固定监听本机回环地址，服务器部署入口、TLS、配置发布、Redis 限流和运维探针尚未完成。
 
 ### 接入另一个 Chat 模型
 

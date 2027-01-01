@@ -4,7 +4,7 @@
 
 ## 已跑通的范围
 
-- OpenCode CLI v2.7.0 已安装，本地项目配置在 [`d2/opencode.jsonc`](../d2/opencode.jsonc)。OpenCode 使用网关虚拟 Key 和 `gateway/coding-main`，请求发往 `http://127.0.0.1:8765/v1`。
+- OpenCode CLI v2.7.0 已安装；它的 JSON 配置由使用者在本机维护，不属于网关服务仓库。本机实际使用的 `d2/opencode.jsonc` 被 Git 忽略。OpenCode 使用网关虚拟 Key 和 `gateway/coding-main`；D2 本地演示请求发往 `http://127.0.0.1:8765/v1`。
 - 网关由 [`gateway/app.py`](../gateway/app.py) 提供，接收 Chat Completions，验证本地虚拟 Key、映射模型别名，再将请求发往 DeepSeek。`GET /v1/models` 和 `/_prototype/requests` 供本地联调。
 - OpenCode 实际执行文件读取工具，经网关取得模型回答；最终回答与当次 `d2/fixture.txt` 一致。一次完整复测产生 3 个 OpenCode 请求，均已完成且取得 usage；其中工具调用 ID 与后续工具结果 ID 匹配。另用同一网关执行一次非流式文本请求，返回 `OK` 且取得 usage。共 4 个请求的请求 ID、尝试 ID、工具关联和用量保存在本地忽略文件 `d2/evidence.json`；没有上传请求正文或凭证。
 - 本地假上游测试覆盖错误 Key、错误模型在出站前拒绝、两轮工具 ID 关联、模型别名映射和 SSE 透传。执行 `uv run python -m unittest discover -s tests -v`。
@@ -25,7 +25,7 @@ set -a; source .env.d2
 uv run python scripts/run_local_gateway.py --credential-file /path/to/local/deepseek.env
 ```
 
-上面最后一条命令保持运行。另开终端，在仓库根目录执行：
+上面最后一条命令保持运行。使用者先在自己的 OpenCode JSON 中配置兼容提供商、网关 `/v1` 地址、`coding-main` 模型别名，并填入与 `.env.d2` 相同的网关虚拟 Key。此 JSON 只保存在本机，不上传仓库。另开终端，在仓库根目录执行：
 
 ```sh
 set -a; source .env.d2
@@ -33,7 +33,7 @@ cd d2
 opencode run --model gateway/coding-main 'Read fixture.txt using your file tool and report its exact value. Do not guess.'
 ```
 
-测试文件的值应在每次测试前重新生成，并在提示词中只给路径，不给文件值。虚拟 Key 只放本地 `.env.d2` 或部署时的密钥管理系统中。OpenCode 配置只引用环境变量名，不存凭证。
+测试文件的值应在每次测试前重新生成，并在提示词中只给路径，不给文件值。虚拟 Key 及 OpenCode 配置只留在使用者本机或部署时的密钥管理系统中。
 
 ## 后续服务端接入
 

@@ -38,7 +38,6 @@ llmgateway/
 ├── examples/contracts/d1.json # 合成输入与预期输出
 ├── gateway/                  # FastAPI 网关、预算管理与轻量管理页
 ├── migrations/               # 首版数据库迁移
-├── d2/opencode.jsonc         # OpenCode 本地项目配置，无凭证
 ├── tests/                    # D2 假上游联调检查
 ├── scripts/check_project.py  # 本地链接、数据格式与归档完整性检查
 └── archive/                   # 原始导入快照，保留原目录结构
