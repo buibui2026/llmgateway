@@ -2,7 +2,7 @@
 
 面向 OpenAI / Anthropic 协议的通用 LLM 网关，计划提供统一推理入口、多租户授权、虚拟 Key、模型路由和可追溯账单。后端已选 Python / FastAPI，DeepSeek 用于兼容性验证。
 
-**当前阶段：D2 本地原型已跑通；数据库模式下的“登录 → 签发 Key → Chat 推理 → 查账”后端路径已通过。四条计划路线的基本文本、正常 SSE 与单函数两轮往返已通过 DeepSeek 本地真实调用。CNY 成本价、可选预算准入、拒绝告警记录和异常尝试恢复已有本地及 PostgreSQL 临时容器验证；角色限定的预算管理、会话告警 API 及告警管理页已通过本地测试。本地最小产品演示 M2 尚未通过，完整协议与应用验收、持久化价格发布和服务器部署仍待完成。**
+**当前阶段：M2 本地最小产品演示已通过。页面登录与签发 Key、OpenCode 经该 Key 真实读取文件、同库 CNY 账本查询、预算拒绝与告警已串通；见[证据](docs/evidence/m2-local-demo-2027-01-01.md)。四条计划路线的基本文本、正常 SSE 与单函数两轮往返也已通过 DeepSeek 本地真实调用。完整协议与应用验收、供应方账单对账和服务器部署仍待完成。**
 
 ## 从这里开始
 
@@ -17,7 +17,7 @@
 | [兼容性登记](docs/compatibility.md) | 路由与应用的验证状态和证据要求 |
 | [D2 本地联调](docs/d2-local.md) | 最小网关、OpenCode 配置、实测结果与复现方式 |
 | [首版实现进展](docs/implementation.md) | 数据库身份、迁移、启动方式与当前覆盖范围 |
-| [预算提醒管理页](gateway/web/admin.html) | 登录后按角色查看持久预算告警；本地服务路径为 `/admin/` |
+| [本地网关控制台](gateway/web/admin.html) | 登录、签发虚拟 Key、查看本账户 CNY 消费与请求明细及预算告警；本地服务路径为 `/admin/` |
 | [DeepSeek 价格核对](docs/pricing-deepseek.md) | 当前公开参考价、时段规则和发布边界 |
 | [DeepSeek 四路线真实调用](docs/evidence/deepseek-four-routes-2026-12-31.md) | 基本文本、SSE、工具两轮与账本的本地证据 |
 | [原始资料归档](archive/README.md) | 导入文件、旧版本、HTML 阅览稿、过程脚本与完整性清单 |
@@ -52,7 +52,7 @@ llmgateway/
 python3 scripts/check_project.py
 ```
 
-资料校验仅检查本地文件、链接、JSON/SVG 格式和归档哈希。D2 原型的启动见[本地联调说明](docs/d2-local.md)，数据库模式见[实现进展](docs/implementation.md)。两种模式均不代表服务器部署或首版验收通过。
+资料校验仅检查本地文件、链接、JSON/SVG 格式和归档哈希。D2 原型的启动见[本地联调说明](docs/d2-local.md)，数据库模式见[实现进展](docs/implementation.md)。两种模式均不代表服务器部署或首版验收通过。本机 DeepSeek 凭证使用标准 `DEEPSEEK_API_KEY` 环境变量；可复制 [`.env.example`](.env.example) 为被 Git 忽略的 `.env`，仅在本机填入实际值并限制文件权限。
 
 维护以 `docs/` 与 `examples/` 为工作入口。D1 中明确的后续实施决定补充 v0.4；未确认的约定继续保留草案标记。范围、任务或兼容状态有变化时，同步相关清单并附证据。原始导入内容保留在 `archive/`，历史 HTML 作为导入时的阅览快照。
 

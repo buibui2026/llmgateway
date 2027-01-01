@@ -9,7 +9,7 @@
 
 body { margin: 0; min-height: 100vh; }
 
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 
 button { cursor: pointer; }
 
@@ -79,7 +79,7 @@ form { display: grid; gap: 10px; }
 
 label { font-size: 13px; font-weight: 700; margin-top: 8px; }
 
-input {
+input, select {
   width: 100%;
   border: 1px solid #cbd9cf;
   border-radius: 10px;
@@ -88,7 +88,7 @@ input {
   background: #fff;
 }
 
-input:focus, button:focus-visible { outline: 3px solid #a9dcc1; outline-offset: 2px; }
+input:focus, select:focus, button:focus-visible { outline: 3px solid #a9dcc1; outline-offset: 2px; }
 
 .button {
   border-radius: 10px;
@@ -119,6 +119,51 @@ input:focus, button:focus-visible { outline: 3px solid #a9dcc1; outline-offset: 
 .account-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; overflow-wrap: anywhere; }
 .account-actions { display: flex; align-items: center; gap: 12px; }
 
+.workspace-section { margin-top: 42px; }
+.workspace-section .section-heading { margin-top: 0; }
+.section-note, .section-status { color: #607269; line-height: 1.6; font-size: 13px; }
+.section-note { margin: -6px 0 18px; }
+.section-status { min-height: 21px; margin: 8px 0 0; }
+.section-status[data-type="error"] { color: #a53f32; }
+.key-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.key-form, .key-list { padding: 22px; }
+.key-form { align-content: start; }
+.key-form .primary { justify-self: start; }
+.key-list { display: grid; gap: 12px; align-content: start; }
+.key-row { padding-bottom: 12px; border-bottom: 1px solid #e5ece5; }
+.key-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.key-row strong, .key-row small { display: block; }
+.key-row strong { margin-bottom: 4px; }
+.key-row small { color: #61736a; line-height: 1.5; overflow-wrap: anywhere; }
+.secret-panel { margin-top: 16px; padding: 20px 22px; border-color: #d6b98b; background: #fffcf5; }
+.secret-panel p { color: #705f45; line-height: 1.5; font-size: 13px; }
+.secret-panel code { display: block; padding: 12px; border-radius: 8px; background: #f4ecdb; overflow-wrap: anywhere; }
+.secret-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.summary-tile { padding: 22px; }
+.summary-tile span, .summary-tile strong { display: block; }
+.summary-tile span { font-size: 13px; color: #607269; margin-bottom: 10px; }
+.summary-tile strong { font-size: 26px; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.bucket-panel { margin-top: 12px; padding: 22px; }
+.bucket-panel h3 { font-size: 16px; margin: 0 0 14px; }
+.bucket-list { display: grid; gap: 9px; }
+.bucket-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid #e5ece5; font-size: 13px; }
+.bucket-row span { color: #607269; overflow-wrap: anywhere; }
+.bucket-row strong { white-space: nowrap; }
+.request-heading { margin-top: 34px !important; }
+.filter-group { display: flex; align-items: center; gap: 10px; }
+.filter-group label { margin: 0; white-space: nowrap; }
+.filter-group select { max-width: 280px; }
+.requests-list { display: grid; gap: 10px; }
+.request-card { padding: 18px 22px; }
+.request-card h3 { font-size: 14px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.request-card p { margin: 5px 0; font-size: 13px; line-height: 1.6; color: #607269; overflow-wrap: anywhere; }
+.request-card .button { margin-top: 8px; padding-left: 0; }
+.detail-panel { margin-top: 16px; padding: 22px; }
+.detail-panel h3 { margin: 0 0 12px; font-size: 16px; }
+.detail-panel p { font-size: 13px; color: #607269; overflow-wrap: anywhere; line-height: 1.6; }
+.detail-panel .button { margin-top: 10px; }
+
 .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin: 42px 0 18px; }
 .section-heading .eyebrow { margin-bottom: 8px; }
 
@@ -147,4 +192,8 @@ footer { color: #809087; font-size: 12px; padding: 30px 0; border-top: 1px solid
   .account-actions { width: 100%; justify-content: space-between; }
   .section-heading { gap: 14px; }
   .alert-time { white-space: normal; }
+  .key-layout, .summary-grid { grid-template-columns: 1fr; }
+  .filter-group { align-items: flex-start; flex-direction: column; }
+  .filter-group select { max-width: 100%; }
+  .bucket-row { flex-direction: column; gap: 3px; }
 }

@@ -566,6 +566,11 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         rows = await self.client.get("/admin/v1/requests")
         self.assertEqual([row["request_id"] for row in rows.json()["data"]],
                          [first_call_again.headers["x-request-id"], first_call.headers["x-request-id"]])
+        key_rows = await self.client.get(f"/admin/v1/requests?key_id={first_key['id']}")
+        self.assertEqual([row["request_id"] for row in key_rows.json()["data"]],
+                         [first_call_again.headers["x-request-id"], first_call.headers["x-request-id"]])
+        self.assertEqual((await self.client.get(
+            f"/admin/v1/requests?key_id={second_key['id']}")).json()["data"], [])
         page = await self.client.get("/admin/v1/requests?limit=1")
         self.assertEqual(page.json()["data"][0]["request_id"],
                          first_call_again.headers["x-request-id"])

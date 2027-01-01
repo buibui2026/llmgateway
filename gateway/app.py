@@ -194,11 +194,12 @@ async def create_admin_session(request: Request):
 
 
 @app.get("/admin/v1/session")
-async def read_admin_session(request: Request):
+async def read_admin_session(request: Request, response: Response):
     store = admin_store()
     if store is None:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
     identity, error = await admin_identity(request, store)
+    response.headers["Cache-Control"] = "no-store"
     return error or public_identity(identity)
 
 
@@ -222,7 +223,8 @@ async def delete_admin_session(request: Request, x_csrf_token: str = Header(defa
 
 
 @app.get("/admin/v1/usage/summary")
-async def admin_usage_summary(request: Request, currency: str = "", account_id: str = ""):
+async def admin_usage_summary(request: Request, response: Response,
+                              currency: str = "", account_id: str = ""):
     store = admin_store()
     if store is None:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
@@ -238,6 +240,7 @@ async def admin_usage_summary(request: Request, currency: str = "", account_id: 
                                           identity["account_id"], currency)
     except SQLAlchemyError:
         return admin_error(503, "gateway_unavailable", "Billing store unavailable")
+    response.headers["Cache-Control"] = "no-store"
     return {key: summary[key] for key in ("currency", "confirmed_amount",
                                           "pending_attempt_count", "buckets")}
 
@@ -260,7 +263,8 @@ async def admin_resource_list(request: Request, scope_type: str, limit: int,
         return admin_error(400, "invalid_request", "Invalid list limit or cursor")
     except SQLAlchemyError:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
-    return {"data": rows, "next_cursor": next_cursor}
+    return JSONResponse(content={"data": rows, "next_cursor": next_cursor},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin/v1/tenants")
@@ -406,7 +410,9 @@ async def admin_create_key(request: Request, x_csrf_token: str = Header(default=
 
 
 @app.get("/admin/v1/requests")
-async def admin_requests(request: Request, limit: int = 20, cursor: str = ""):
+async def admin_requests(request: Request, response: Response,
+                         limit: int = 20, cursor: str = "",
+                         key_id: str = ""):
     store = admin_store()
     if store is None:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
@@ -418,18 +424,19 @@ async def admin_requests(request: Request, limit: int = 20, cursor: str = ""):
     try:
         ids, next_cursor = await run_in_threadpool(store.list_account_request_ids,
                                                    identity["tenant_id"], identity["account_id"],
-                                                   limit, cursor or None)
+                                                   limit, cursor or None, key_id or None)
         rows = [await run_in_threadpool(store.get_account_request, identity["tenant_id"],
                                         identity["account_id"], request_id) for request_id in ids]
     except ValueError:
         return admin_error(400, "invalid_request", "Invalid request cursor")
     except SQLAlchemyError:
         return admin_error(503, "gateway_unavailable", "Request store unavailable")
+    response.headers["Cache-Control"] = "no-store"
     return {"data": rows, "next_cursor": next_cursor}
 
 
 @app.get("/admin/v1/requests/{request_id}")
-async def admin_request_detail(request: Request, request_id: str):
+async def admin_request_detail(request: Request, response: Response, request_id: str):
     store = admin_store()
     if store is None:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
@@ -441,6 +448,7 @@ async def admin_request_detail(request: Request, request_id: str):
                                       identity["account_id"], request_id)
     except SQLAlchemyError:
         return admin_error(503, "gateway_unavailable", "Request store unavailable")
+    response.headers["Cache-Control"] = "no-store"
     return row if row is not None else admin_error(404, "not_found", "Request not found")
 
 

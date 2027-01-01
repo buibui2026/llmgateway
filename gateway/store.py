@@ -908,17 +908,21 @@ class Store:
                     "model_alias": request.model_alias, "status": request.status,
                     "price_schedule_id": request.price_schedule_id,
                     "pricing_tier": request.pricing_tier,
-                    "created_at": request.created_at.isoformat(), "attempts": attempts}
+                    "created_at": (request.created_at if request.created_at.tzinfo is not None
+                                   else request.created_at.replace(tzinfo=timezone.utc)).isoformat(),
+                    "attempts": attempts}
 
     def list_account_request_ids(self, tenant_id: str, account_id: str, limit: int,
-                                 cursor: Optional[str] = None):
+                                 cursor: Optional[str] = None, key_id: Optional[str] = None):
         with Session(self.engine) as session:
-            query = select(RequestFact.id).where(
-                RequestFact.tenant_id == tenant_id, RequestFact.account_id == account_id)
+            conditions = [RequestFact.tenant_id == tenant_id,
+                          RequestFact.account_id == account_id]
+            if key_id:
+                conditions.append(RequestFact.key_id == key_id)
+            query = select(RequestFact.id).where(*conditions)
             if cursor:
                 boundary = session.scalar(select(RequestFact).where(
-                    RequestFact.id == cursor, RequestFact.tenant_id == tenant_id,
-                    RequestFact.account_id == account_id))
+                    RequestFact.id == cursor, *conditions))
                 if boundary is None:
                     raise ValueError("Invalid request cursor")
                 query = query.where(tuple_(RequestFact.created_at, RequestFact.id) <

@@ -13,13 +13,13 @@
 
 `GET /v1/models` 在数据库模式按 Key 授权和活动路由列出别名；双假上游 Chat 路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。四路线真实调用只证明已列出的基本文本、正常 SSE 和单函数两轮路径，不替代完整协议或应用矩阵验收。
 
-当前 OpenCode 记录属于 D2 技术原型证据；同一实例“页面签发 Key → OpenCode 调用 → 页面查账”的[本地产品演示里程碑](milestones.md)尚未通过。
+OpenCode 的 D2 技术原型及同一实例“页面签发 Key → OpenCode 调用 → 页面查账”的[M2 本地产品演示](evidence/m2-local-demo-2027-01-01.md)均已通过；完整 W6 应用矩阵仍待验收。
 
 ## 应用矩阵
 
 | 应用 | 导入记录 | 阶段 | 入口/路由/模型别名 | 文本、SSE、工具状态 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| OpenCode | 本机 CLI v2.7.0 | D2 初验已跑通，W6 交付复验待执行 | OpenAI Chat → Chat；`gateway/coding-main` → `deepseek-flash` | SSE 与文件工具闭环本地通过；非流式文本另经同一网关验证 | 3 个 OpenCode 请求的用量及工具 ID 关联保存在本地 `d2/evidence.json`；见[D2 记录](d2-local.md) |
+| OpenCode | 本机 CLI v2.7.0 | D2 初验与 M2 本地产品演示已跑通，W6 交付复验待执行 | OpenAI Chat → Chat；`gateway/coding-main` → `deepseek-flash` | SSE 与文件工具闭环本地通过；页面新签 Key 的两轮工具调用与同库账本已验证 | [M2 证据](evidence/m2-local-demo-2027-01-01.md)、[D2 记录](d2-local.md)；完整矩阵待验收 |
 | ZCode | 历史记录为 4.2.1，`/Applications/ZCode.app`；当前环境待复核 | W6 交付验收 | 自定义网关配置能力待验证 | 均未执行 | 无真实请求记录 |
 
 其他首发应用确定后新增行；同一应用承诺多个组合时，每个组合单独一行，不以其中一个成功代替全部通过。
