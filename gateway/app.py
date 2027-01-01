@@ -15,6 +15,7 @@ from typing import Any, Dict
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -263,7 +264,7 @@ async def admin_resource_list(request: Request, scope_type: str, limit: int,
         return admin_error(400, "invalid_request", "Invalid list limit or cursor")
     except SQLAlchemyError:
         return admin_error(503, "gateway_unavailable", "Management store unavailable")
-    return JSONResponse(content={"data": rows, "next_cursor": next_cursor},
+    return JSONResponse(content=jsonable_encoder({"data": rows, "next_cursor": next_cursor}),
                         headers={"Cache-Control": "no-store"})
 
 

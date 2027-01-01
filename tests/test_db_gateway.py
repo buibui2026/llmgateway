@@ -603,9 +603,14 @@ class DatabaseGatewayTests(unittest.IsolatedAsyncioTestCase):
         conflict = await self.client.post("/admin/v1/keys", json={
             "name": "changed", "allowed_models": ["coding-main"]}, headers=key_headers)
         self.assertEqual(conflict.status_code, 409)
+        expiring = self.store.create_key(first_account, "expiring", ["coding-main"],
+                                         utcnow() + timedelta(days=1))
         listed = await self.client.get("/admin/v1/keys")
         self.assertEqual({key["id"] for key in listed.json()["data"]},
-                         {first_key["id"], issued.json()["id"]})
+                         {first_key["id"], issued.json()["id"], expiring["id"]})
+        self.assertEqual(listed.headers["cache-control"], "no-store")
+        self.assertIsInstance(next(key["expires_at"] for key in listed.json()["data"]
+                                       if key["id"] == expiring["id"]), str)
         self.assertTrue(all("key" not in key for key in listed.json()["data"]))
         issued_call = await self.client.post("/v1/chat/completions", json=body,
                                              headers={"Authorization": f"Bearer {issued.json()['key']}"})
