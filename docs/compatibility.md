@@ -13,6 +13,8 @@
 
 `GET /v1/models` 在数据库模式按 Key 授权和活动路由列出别名；双假上游 Chat 路由测试见[`test_db_gateway.py`](../tests/test_db_gateway.py)。四路线真实调用只证明已列出的基本文本、正常 SSE 和单函数两轮路径，不替代完整协议或应用矩阵验收。
 
+当前 OpenCode 记录属于 D2 技术原型证据；同一实例“页面签发 Key → OpenCode 调用 → 页面查账”的[本地产品演示里程碑](milestones.md)尚未通过。
+
 ## 应用矩阵
 
 | 应用 | 导入记录 | 阶段 | 入口/路由/模型别名 | 文本、SSE、工具状态 | 证据 |
